@@ -8,4 +8,10 @@ fail() { printf 'source audit: %s\n' "$*" >&2; exit 1; }
 for file in "${sources[@]}"; do [[ $(head -n 1 "$file") == '//!'* ]] || fail "$file lacks owner documentation"; done
 awk 'length($0)>135 {printf "source audit: %s:%d exceeds 135 columns\n",FILENAME,FNR>"/dev/stderr";bad=1} END{exit bad}' AGENTS.md "${sources[@]}"
 if rg -n '\b(Remoter|REMOTER_AGENT|FLEET_OP|QAgent)\b' src; then fail 'consumer-specific name leaked into shared source'; fi
+git_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+if [[ "$git_root" == "$root" ]]; then
+    zig-audit check --config .zig-audit.json
+else
+    printf 'SOURCE AUDIT: Git-specific checks skipped outside the source repository\n'
+fi
 printf 'SOURCE AUDIT: PASS\n'

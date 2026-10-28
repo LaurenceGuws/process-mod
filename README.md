@@ -79,12 +79,37 @@ Walker and Fleet client checkouts are selected in `build.zig.zon`:
     zig build check
     zig build test
 
-`zig build check` also runs `tools/audit_source.sh` and `zig-audit check`.
+`zig build check` runs the source audit, including `zig-audit` in the owning Git
+checkout. The Git-specific audit is skipped when verifying an unpacked Zig
+package; its compile, source checks and tests still run there.
 
-**Packaging gate:** relative dependencies on `../walker` and `../fleet/client`
-are valid for this coordinated source checkout but **are not a distributable
-pin**. Before an independently fetched Workstation Tools release or a Remoter
-source-pin change, publish stable package references for both dependencies,
-prove the fetched package builds in isolation, and run the Remoter/Comrade
-consumer qualification. No existing installed Remoter is switched by these
-source changes.
+## Self-contained package
+
+The source manifest's `../walker` and `../fleet/client` dependencies are valid
+only for coordinated development. `tools/package-bundle.sh` assembles a separate
+package containing the **exact pinned Walker 0.3.0 and Fleet client 0.1.0**
+sources from their independently qualified archives. Its generated manifest
+refers to `deps/walker` and `deps/fleet_client` *inside the package*, never to a
+consumer's sibling checkout. The package does not install either dependency or
+change their independent source ownership.
+
+To assemble and qualify privately, with absolute paths to the two accepted
+dependency archives:
+
+    bash tools/package-bundle.sh ABS_OUTPUT_DIR ABS_WALKER_ARCHIVE ABS_FLEET_CLIENT_ARCHIVE --qualification
+    bash tools/test-bundle.sh ABS_OUTPUT_DIR/workstation_tools-0.5.0.tar.gz ABS_FRESH_EVIDENCE_DIR
+
+The packager verifies both SHA-256 and Zig package hashes, normalizes archive
+content, and publishes without replacing an existing filename. Its input hashes
+are deliberately pinned in the script: changing a dependency requires an
+explicit Workstation Tools release decision. A clean source checkout may omit
+`--qualification`; a dirty source checkout cannot claim a clean release.
+
+Another repository can then use Zig's package fetch with the archive path:
+
+    zig fetch --save=workstation_tools /absolute/path/workstation_tools-0.5.0.tar.gz
+
+The consumer uses `b.dependency("workstation_tools", ...).module("workstation_tools")`
+and does not need the Walker or Fleet repositories beside it. A private local
+archive is not a public URL or hosted release. Cross-repository qualification,
+review and an attended installed Remoter cutover remain separate gates.
