@@ -7,46 +7,24 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const self_hosted = target.result.cpu.arch == .x86_64;
+    const walker = b.dependency("walker", .{ .target = target, .optimize = optimize }).module("walker");
+    const fleet_client = b.dependency("fleet_client", .{ .target = target, .optimize = optimize }).module("fleet_client");
     const module = b.addModule("workstation_tools", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    const driver_module = b.createModule(.{
-        .root_source_file = b.path("tools/walker_driver.zig"),
+    module.addImport("walker", walker);
+    module.addImport("fleet_client", fleet_client);
+    const tests_module = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
-    driver_module.addImport("workstation_tools", module);
-    const driver = b.addExecutable(.{
-        .name = "walker-contract-driver",
-        .root_module = driver_module,
-        .use_llvm = !self_hosted,
-        .use_lld = !self_hosted,
-    });
-    const install_driver = b.addInstallArtifact(driver, .{});
-    const observer_module = b.createModule(.{
-        .root_source_file = b.path("tools/walker_observer_driver.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    observer_module.addImport("workstation_tools", module);
-    const observer = b.addExecutable(.{
-        .name = "walker-observer-driver",
-        .root_module = observer_module,
-        .use_llvm = !self_hosted,
-        .use_lld = !self_hosted,
-    });
-    const install_observer = b.addInstallArtifact(observer, .{});
-    const walker_driver = b.step("walker-driver", "Build the test-only Walker adapter callers");
-    walker_driver.dependOn(&install_driver.step);
-    walker_driver.dependOn(&install_observer.step);
+    tests_module.addImport("walker", walker);
+    tests_module.addImport("fleet_client", fleet_client);
     const tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/root.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
+        .root_module = tests_module,
         .use_llvm = !self_hosted,
         .use_lld = !self_hosted,
     });

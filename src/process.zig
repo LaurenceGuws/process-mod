@@ -5,6 +5,7 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
+const walker = @import("walker");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -131,7 +132,7 @@ fn runWithBudgetObserved(
     }
     if (stdin) |bytes| if (bytes.len > max_stdin_bytes) return error.InvalidInvocation;
 
-    var child = std.process.spawn(io, .{
+    var child = walker.Child.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
         .stdin = if (stdin == null) .ignore else .pipe,
@@ -140,18 +141,18 @@ fn runWithBudgetObserved(
         .pgid = 0,
         .environ_map = environ_map,
     }) catch return error.SpawnFailed;
-    defer if (child.id != null) terminateGroup(&child, io);
-    std.debug.assert(child.id != null);
-    std.debug.assert(child.stdout != null);
-    std.debug.assert(child.stderr != null);
+    defer if (child.handle != null) terminateGroup(&child, io);
+    const spawned = &child.process.?;
+    std.debug.assert(spawned.stdout != null);
+    std.debug.assert(spawned.stderr != null);
 
     // Domain invariant: the absolute runtime bound covers every child-facing byte, including stdin. Writing input before
     // draining output can deadlock on finite pipes and would leave that phase outside the timeout entirely.
     const deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = timeout, .clock = .awake });
     var input_task = if (stdin) |bytes| task: {
-        std.debug.assert(child.stdin != null);
-        const input = child.stdin.?;
-        child.stdin = null;
+        std.debug.assert(spawned.stdin != null);
+        const input = spawned.stdin.?;
+        spawned.stdin = null;
         break :task io.concurrent(writeInput, .{ io, input, bytes }) catch return error.StdinWriteFailed;
     } else null;
     defer {
@@ -162,7 +163,7 @@ fn runWithBudgetObserved(
 
     var storage: Io.File.MultiReader.Buffer(2) = undefined;
     var reader: Io.File.MultiReader = undefined;
-    reader.init(allocator, io, storage.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    reader.init(allocator, io, storage.toStreams(), &.{ spawned.stdout.?, spawned.stderr.? });
     defer reader.deinit();
     const stdout = reader.reader(0);
     const stderr = reader.reader(1);
@@ -185,7 +186,7 @@ fn runWithBudgetObserved(
                 if (timed_out) break;
                 timed_out = true;
                 drain_deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(1), .clock = .awake });
-                signalGroup(@intCast(child.id.?), .KILL) catch |signal_failure| switch (signal_failure) {
+                signalGroup(@intCast(child.pid), .KILL) catch |signal_failure| switch (signal_failure) {
                     error.ProcessNotFound => {},
                     else => return error.SignalFailed,
                 };
@@ -198,7 +199,7 @@ fn runWithBudgetObserved(
         if (!timed_out and deadline.untilNow(io).raw.nanoseconds >= 0) {
             timed_out = true;
             drain_deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(1), .clock = .awake });
-            signalGroup(@intCast(child.id.?), .KILL) catch |signal_failure| switch (signal_failure) {
+            signalGroup(@intCast(child.pid), .KILL) catch |signal_failure| switch (signal_failure) {
                 error.ProcessNotFound => {},
                 else => return error.SignalFailed,
             };
@@ -225,29 +226,26 @@ fn runWithBudgetObserved(
     };
 }
 
-fn waitBounded(child: *std.process.Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
-    const Waiter = struct {
-        fn wait(c: *std.process.Child, i: Io, out: *?std.process.Child.Term) Error!void {
-            out.* = c.wait(i) catch return error.WaitFailed;
+fn waitBounded(child: *walker.Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
+    // The pidfd becomes readable on exit without consuming the wait status.
+    // One caller then reaps exactly once; no competing timeout waiter exists.
+    while (true) {
+        const elapsed = deadline.untilNow(io).raw.nanoseconds;
+        if (elapsed >= 0) {
+            terminateGroup(child, io);
+            return null;
         }
-        fn sleep(i: Io, d: Io.Clock.Timestamp) error{Canceled}!void {
-            try d.wait(i);
-        }
-    };
-    const Completion = union(enum) { child: Error!void, deadline: error{Canceled}!void };
-    var slots: [2]Completion = undefined;
-    var select: Io.Select(Completion) = .init(io, &slots);
-    defer select.cancelDiscard();
-    var term: ?std.process.Child.Term = null;
-    select.concurrent(.deadline, Waiter.sleep, .{ io, deadline }) catch return error.WaitFailed;
-    select.concurrent(.child, Waiter.wait, .{ child, io, &term }) catch return error.WaitFailed;
-    const result = select.await() catch return error.WaitFailed;
-    select.cancelDiscard();
-    switch (result) {
-        .child => |r| try r,
-        .deadline => if (child.id != null) terminateGroup(child, io),
+        const remaining_ms = @divTrunc(-elapsed + 999_999, 1_000_000);
+        const step_ms: i32 = @intCast(@min(remaining_ms, 250));
+        var fds = [_]std.os.linux.pollfd{.{
+            .fd = child.handle orelse return error.WaitFailed,
+            .events = std.os.linux.POLL.IN,
+        }};
+        walker.host.poll(&fds, step_ms) catch return error.WaitFailed;
+        if ((fds[0].revents & std.os.linux.POLL.NVAL) != 0) return error.WaitFailed;
+        if ((fds[0].revents & std.os.linux.POLL.IN) != 0)
+            return child.wait(io) catch error.WaitFailed;
     }
-    return term;
 }
 
 fn writeInput(io: Io, file: Io.File, bytes: []const u8) Io.File.Writer.Error!void {
@@ -270,15 +268,19 @@ fn signalGroup(pid: std.posix.pid_t, signal: std.posix.SIG) std.posix.KillError!
     return std.posix.kill(-pid, signal);
 }
 
-fn terminateGroup(child: *std.process.Child, io: Io) void {
-    const pid: std.posix.pid_t = @intCast(child.id orelse return);
+fn terminateGroup(child: *walker.Child, io: Io) void {
+    if (child.handle == null) return;
+    const pid: std.posix.pid_t = @intCast(child.pid);
     // An absent group has already exited. Other signal failures could leave descendants alive;
     // always reap the leader but expose failed group cleanup for operator intervention.
     signalGroup(pid, .KILL) catch |failure| switch (failure) {
         error.ProcessNotFound => {},
         else => std.log.err("process group {d} kill failed: {s}", .{ pid, @errorName(failure) }),
     };
-    child.kill(io);
+    // zig-audit: acknowledge discard
+    // reason: Timeout cleanup must reap the child, but its exit status cannot turn a timed-out command into success.
+    _ = child.wait(io) catch |failure|
+        std.log.err("process {d} reap failed: {s}", .{ pid, @errorName(failure) });
 }
 
 test "bounded process keeps stdout and stderr separate" {

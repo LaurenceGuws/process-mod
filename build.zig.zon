@@ -1,8 +1,14 @@
 .{
     .name = .workstation_tools,
-    .version = "0.4.1",
+    .version = "0.5.0",
     .fingerprint = 0xea559102eaef165b,
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", ".zigversion", "LICENSE", "README.md", "src", "tools" },
+    .dependencies = .{
+        .walker = .{ .path = "../walker" },
+        .fleet_client = .{ .path = "../fleet/client" },
+    },
+    .paths = .{
+        "build.zig", "build.zig.zon", ".zigversion", ".zig-audit.json", "AGENTS.md",
+        "LICENSE", "README.md", "src", "tools",
+    },
 }
