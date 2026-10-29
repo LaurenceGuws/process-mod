@@ -24,7 +24,7 @@ fleet_archive=$3
 }
 
 # These are source-owned pins, not names guessed from the current sibling checkout.
-walker_sha=3fa50c23bb75b955fad5dbe5da1333c2337f02b6b456640f217cd1298a5d4fe4
+walker_sha=c0925ebfa8ff84c209dd78898396865bbaaf93fab0fecc1078bcc62deac2ba37
 walker_hash=walker-0.3.0-XRiEnOXtAQBqvYqz6gCduKhtxZi3B9GhW1j8rKJRkLyF
 fleet_sha=747074510fa02cb6015014dfae7b83dae7e39c4365b5c2d40ab4502e5e21dc80
 fleet_hash=fleet_client-0.1.0-MTYeV2HgAABnA6HsA8UocbeP-vegmlqnarsHou7s4GT8
