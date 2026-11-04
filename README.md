@@ -45,8 +45,8 @@ feature is intentionally absent rather than advertised as best-effort.
 
 ## Durable jobs
 
-This is an **unreleased matched-source wire-v2 candidate**, not the published
-0.5.0/wire-v1 package. The deliberate cutover stops old owners and recreates fresh
+This is an **unreleased matched-source wire-v3 candidate**, not the published
+0.6.0/wire-v2 package. The deliberate cutover stops old owners and recreates fresh
 state; no reference translator or old executor is retained. The manifest uses
 sibling `../fleet` and `../walker` source candidates. Nothing here asserts an
 installed service or released consumer has been migrated.
@@ -60,6 +60,7 @@ Fleet allocates one 32-character lowercase hexadecimal **Job ID**. `job_start`
 creates exactly once, then waits read-only for that exact accepted Job:
 
 - `started`: `job_id` and `view` contain historical launch evidence, not current health;
+- `failed`: `job_id` and `view` report an exact start failure and its reason;
 - `pending`: `job_id` is known accepted, but launch confirmation is unfinished;
 - `stopped_unconfirmed`: `job_id` and `view` show stopped without launch confirmation;
 - `rejected`: `reason` is a definite pre-effect refusal;
@@ -124,9 +125,9 @@ package; its compile, source checks and tests still run there.
 ## Package/release boundary
 
 `tools/package-bundle.sh` pins the Walker 0.3.1 archive and the new Fleet
-client 0.2.0 wire-v2 archive by both SHA-256 and Zig hash. It assembles the
-Workstation Tools 0.6.0 candidate with enclosed dependencies, rather than sibling
-paths. The older 0.5.0 archive remains untouched. Qualification of the complete
+client 0.3.0 wire-v3 archive by both SHA-256 and Zig hash. It assembles the
+Workstation Tools 0.7.0 candidate with enclosed dependencies, rather than sibling
+paths. The older 0.6.0 archive remains untouched. Qualification of the complete
 release graph and consumers is required before publishing or installing it.
 
 `tools/qualification/consumer` now checks the JobId API shape, but a standalone

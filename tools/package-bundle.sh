@@ -26,8 +26,8 @@ fleet_archive=$3
 # These are source-owned pins, not names guessed from the current sibling checkout.
 walker_sha=402ff2b2ae3bcbb9dde82aa56b137309dbe44101767718737e2b2181f5e97248
 walker_hash=walker-0.3.1-XRiEnKwsAgBsz91Z0ZIbSU8p5tLzBoLVFVYB8mF4Wqcy
-fleet_sha=7ad44cc4a09dbac5ebf6be2117bec97fd15169d589d10031a99b3fb5378c0043
-fleet_hash=fleet_client-0.2.0-MTYeV3GKAABhdPvE9VdkAohSX0kdwcs0ObbeW34OMXcm
+fleet_sha=12193d2ab1447f94e6c3f70405ada281a9ee4f040de76b3eb5d6c843bfef69bb
+fleet_hash=fleet_client-0.3.0-MTYeVxCQAACilvv8uk8NZqi7zpTOLjWP1TKnvEgHYEiK
 [[ "$(sha256sum "$walker_archive" | cut -d' ' -f1)" == "$walker_sha" ]] || {
     echo 'Walker archive does not match source pin' >&2; exit 2;
 }

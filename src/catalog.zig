@@ -276,7 +276,7 @@ pub fn call(context: tools.Context, tool: tools.Tool, args: Object) Error!Value 
             var output: Object = .empty;
             try put(a, &output, "status", .{ .string = @tagName(started) });
             switch (started) {
-                .started, .stopped_unconfirmed => |view| {
+                .started, .failed, .stopped_unconfirmed => |view| {
                     try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &view.job_id) });
                     try put(a, &output, "view", try viewValue(a, view));
                 },
@@ -512,6 +512,7 @@ fn viewValue(a: Allocator, view: durable.View) Error!Value {
     try put(a, &output, "authorization_recorded", .{ .bool = view.authorization_recorded });
     try put(a, &output, "result_run_id", if (view.result_run_id) |id| .{ .string = try a.dupe(u8, &id) } else .null);
     try put(a, &output, "outcome", optionalTag(view.outcome));
+    try put(a, &output, "failure", optionalTag(view.failure));
     try put(a, &output, "exit_code", optionalInt(view.exit_code));
     try put(a, &output, "signal", optionalInt(view.signal));
     return .{ .object = output };
@@ -675,6 +676,15 @@ test "Job evidence retains unknowns and exact intent authority without a store o
     try std.testing.expect(serialized.get("result_run_id").? == .null);
     try std.testing.expect(serialized.get("run_started").?.bool);
     try std.testing.expect(!serialized.contains("ref"));
+    var failed = view;
+    failed.run_started = false;
+    failed.result_run_id = failed.run_id;
+    failed.outcome = .start_failed;
+    failed.failure = .resource_unsupported;
+    const failed_view = (try viewValue(a, failed)).object;
+    try std.testing.expectEqualStrings("start_failed", failed_view.get("outcome").?.string);
+    try std.testing.expectEqualStrings("resource_unsupported", failed_view.get("failure").?.string);
+    try std.testing.expect(failed_view.get("exit_code").? == .null);
     const window = (try windowValue(a, .{
         .job_id = view.job_id,
         .oldest = 50,
