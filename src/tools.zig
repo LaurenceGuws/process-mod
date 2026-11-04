@@ -112,9 +112,14 @@ pub fn jobRead(context: Context, request: durable.ReadRequest) Error!durable.Win
     return durable.read(try durableContext(context), request);
 }
 
-/// Request cancellation without treating an accepted stop as a completed exit.
+/// Request one stop and await bounded whole-tree confirmation.
 pub fn jobCancel(context: Context, request: durable.StopRequest) Error!durable.Cancel {
     return durable.cancel(try durableContext(context), request);
+}
+
+/// Observe a previously accepted stop without repeating the mutation.
+pub fn jobObserveStop(context: Context, request: durable.StopRequest) Error!durable.StopObservation {
+    return durable.observeStop(try durableContext(context), request);
 }
 
 fn durableContext(context: Context) Error!durable.Context {

@@ -73,17 +73,14 @@ not assert current kernel health. Streams expose original-byte `oldest`, `end`,
 `start`, `next`, `gap` and rendered `text`; `gap` means the requested bytes were
 overwritten. No prefix log, EOF, sealed terminal record or metadata API is invented.
 
-`job_cancel` requires `job_id` **and its previously observed intent `revision`**.
-It sends that pair once: `stop_requested` returns updated intent, not completed
-drain; `changed` refuses stale authority. A lost or unusable post-send reply
-(including malformed content, trailing bytes, decode allocation failure or a
-different returned Job ID) is `uncertain`, not an ordinary failure or a successful
-stop. The JSON result retains the requested `job_id`; typed callers retain their
-request. Observe that known ID read-only; never blindly replay the mutation.
-It never reads the latest revision to consume an unseen request. All u64 revision
-values round-trip exactly as JSON integers. The typed API additionally exposes
-`jobObserve`; the removed wire-v1 `jobRetire` has no replacement in this contract.
-Operator removal remains Fleet's common CLI authority.
+`job_cancel` sends the previously observed `job_id` and intent `revision` once,
+then waits up to 15 seconds for whole-tree stop confirmation. `stopped` confirms
+current tree absence; `pending` returns the accepted revision for observation;
+`changed` means superseded, `gone` means the ID disappeared, and `uncertain`
+means the reply was unusable. Never replay uncertain mutations blindly. Pass
+`stop_revision` to `job_read` to obtain a separate `stop_status` observation;
+it is not an event history or an atomic snapshot with the output windows. Full
+u64 revisions remain exact. Operator removal remains Fleet's common CLI authority.
 
 Job preparation and Fleet admission share these per-Job bounds:
 

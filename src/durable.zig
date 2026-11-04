@@ -30,8 +30,10 @@ pub const Window = fleet.Window;
 pub const StopRequest = fleet.protocol.StopRequest;
 /// Launch confirmation retains known acceptance; lost creation reply has no invented ID.
 pub const Started = fleet.Started;
-/// Stop acknowledgement is intent, not completed process/output drain.
-pub const Cancel = union(enum) { stop_requested: View, changed, uncertain };
+/// Stop completion, pending exact accepted authority, changed, gone or uncertain.
+pub const Cancel = fleet.StopResult;
+/// Independent current whole-tree stop observation.
+pub const StopObservation = fleet.protocol.StopObservation;
 
 /// Caller-selected Job authority and child-environment recipe.
 pub const Context = struct {
@@ -87,15 +89,16 @@ pub fn read(context: Context, request: ReadRequest) Error!Window {
     return client.read(context.allocator, request) catch |failure| return clientFailure(failure);
 }
 
-/// Send exactly the caller's previously observed intent revision once.
+/// Send one stop and wait up to 15 seconds for exact whole-tree confirmation.
 pub fn cancel(context: Context, request: StopRequest) Error!Cancel {
     const client: fleet.Client = .{ .endpoint = context.endpoint };
-    const view = client.stop(context.allocator, request) catch |failure| switch (failure) {
-        error.Changed => return .changed,
-        error.Indeterminate => return .uncertain,
-        else => return clientFailure(failure),
-    };
-    return .{ .stop_requested = view };
+    return client.stop(context.allocator, context.init.io, request, 15000) catch |failure| return clientFailure(failure);
+}
+
+/// Observe a previously accepted stop revision without issuing another stop.
+pub fn observeStop(context: Context, request: StopRequest) Error!StopObservation {
+    const client: fleet.Client = .{ .endpoint = context.endpoint };
+    return client.stopped(context.allocator, request) catch |failure| return clientFailure(failure);
 }
 
 /// Immutable Fleet input is assembled without changing argv[0] or inheriting hidden resident state.

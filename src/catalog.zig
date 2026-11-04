@@ -80,7 +80,8 @@ pub fn inputSchemaJson(tool: tools.Tool) []const u8 {
         \\    "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
         \\    "stdout_offset":{"type":"integer","minimum":0,"default":0},
         \\    "stderr_offset":{"type":"integer","minimum":0,"default":0},
-        \\    "max_bytes":{"type":"integer","minimum":2,"maximum":32768,"default":24576}
+        \\    "max_bytes":{"type":"integer","minimum":2,"maximum":32768,"default":24576},
+        \\    "stop_revision":{"type":"integer","minimum":0,"maximum":18446744073709551615}
         \\  },"required":["job_id"],"additionalProperties":false
         \\}
         ,
@@ -119,12 +120,12 @@ pub fn outputSchemaJson(tool: tools.Tool) []const u8 {
         .job_start, .job_cancel =>
         \\{"type":"object","properties":{
         \\  "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-        \\  "status":{"type":"string"},"reason":{"type":"string"},"view":{"type":"object"}
+        \\  "status":{"type":"string"},"reason":{"type":"string"},"view":{"type":"object"},"revision":{"type":"integer"}
         \\},"required":["status"],"additionalProperties":false}
         ,
         .job_read =>
         \\{"type":"object","properties":{
-        \\  "view":{"type":"object"},
+        \\  "view":{"type":"object"},"stop_status":{"type":"string","enum":["stopped","pending","changed"]},
         \\  "stdout":{"type":"object","properties":{
         \\    "oldest":{"type":"integer"},"end":{"type":"integer"},"start":{"type":"integer"},
         \\    "next":{"type":"integer"},"gap":{"type":"boolean"},"text":{"type":"string"}
@@ -173,7 +174,7 @@ pub fn validateArguments(tool: tools.Tool, args: Object) Error!void {
             _ = try resources(args);
         },
         .job_read => {
-            try only(args, &.{ "job_id", "stdout_offset", "stderr_offset", "max_bytes" });
+            try only(args, &.{ "job_id", "stdout_offset", "stderr_offset", "max_bytes", "stop_revision" });
             // zig-audit: acknowledge discard
             // reason: The exact Fleet-issued identity is validated before model-facing Activity admission.
             _ = try requiredJobId(args);
@@ -186,6 +187,11 @@ pub fn validateArguments(tool: tools.Tool, args: Object) Error!void {
             // zig-audit: acknowledge discard
             // reason: The reply budget is checked before the later typed Fleet read.
             _ = try optionalUnsigned(u32, args, "max_bytes", 24576, 2, 32768);
+            if (args.contains("stop_revision")) {
+                // zig-audit: acknowledge discard
+                // reason: Validate the accepted stop revision before any read.
+                _ = try namedRevision(args, "stop_revision");
+            }
         },
         .job_cancel => {
             try only(args, &.{ "job_id", "revision" });
@@ -301,6 +307,14 @@ pub fn call(context: tools.Context, tool: tools.Tool, args: Object) Error!Value 
             defer a.free(stderr.bytes);
             var output: Object = .empty;
             try put(a, &output, "view", try viewValue(a, view));
+            if (args.contains("stop_revision")) {
+                const request: durable.StopRequest = .{
+                    .job_id = id,
+                    .revision = try namedRevision(args, "stop_revision"),
+                };
+                const stop = try tools.jobObserveStop(context, request);
+                try put(a, &output, "stop_status", .{ .string = @tagName(stop) });
+            }
             try put(a, &output, "stdout", try windowValue(a, stdout));
             try put(a, &output, "stderr", try windowValue(a, stderr));
             return .{ .object = output };
@@ -311,7 +325,10 @@ pub fn call(context: tools.Context, tool: tools.Tool, args: Object) Error!Value 
             var output: Object = .empty;
             try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &id) });
             try put(a, &output, "status", .{ .string = @tagName(cancelled) });
-            if (cancelled == .stop_requested) try put(a, &output, "view", try viewValue(a, cancelled.stop_requested));
+            switch (cancelled) {
+                .stopped, .pending => |request| try put(a, &output, "revision", try revisionValue(a, request.revision)),
+                else => {},
+            }
             return .{ .object = output };
         },
     }
@@ -433,12 +450,19 @@ fn requiredJobId(args: Object) Error!durable.JobId {
 }
 
 fn requiredRevision(args: Object) Error!u64 {
-    const value = args.get("revision") orelse return error.InvalidArguments;
+    return namedRevision(args, "revision");
+}
+fn namedRevision(args: Object, name: []const u8) Error!u64 {
+    const value = args.get(name) orelse return error.InvalidArguments;
     return switch (value) {
         .integer => |n| if (n >= 0) @intCast(n) else error.InvalidArguments,
         .number_string => |n| std.fmt.parseInt(u64, n, 10) catch error.InvalidArguments,
         else => error.InvalidArguments,
     };
+}
+
+fn revisionValue(a: Allocator, revision: u64) Error!Value {
+    return if (std.math.cast(i64, revision)) |n| int(n) else .{ .number_string = try std.fmt.allocPrint(a, "{d}", .{revision}) };
 }
 
 fn hex(a: Allocator, bytes: []const u8) Error![]const u8 {
@@ -539,6 +563,19 @@ test "Job identity and prior cancellation revision are exact and mandatory" {
     try put(a, &input, "revision", int(7));
     try put(a, &input, "ref", .null);
     try std.testing.expectError(error.InvalidArguments, validateArguments(.job_cancel, input));
+}
+
+test "stop observation is optional, exact, and accepts a full unsigned revision" {
+    const a = std.testing.allocator;
+    var input: Object = .empty;
+    defer input.deinit(a);
+    try put(a, &input, "job_id", .{ .string = "0123456789abcdef0123456789abcdef" });
+    try validateArguments(.job_read, input);
+    try put(a, &input, "stop_revision", int(-1));
+    try std.testing.expectError(error.InvalidArguments, validateArguments(.job_read, input));
+    try put(a, &input, "stop_revision", .{ .number_string = "18446744073709551615" });
+    try validateArguments(.job_read, input);
+    try std.testing.expectEqual(std.math.maxInt(u64), try namedRevision(input, "stop_revision"));
 }
 
 test "resource and argument admission rejects unknown and out-of-range values" {
