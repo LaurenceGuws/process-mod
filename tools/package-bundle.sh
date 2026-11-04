@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble a standalone Zig package from pinned, independently released inputs.
+# Assemble a standalone Zig package from pinned, independently produced inputs.
 set -euo pipefail
 
 if [[ $# -lt 3 || $# -gt 4 ]]; then
@@ -26,8 +26,8 @@ fleet_archive=$3
 # These are source-owned pins, not names guessed from the current sibling checkout.
 walker_sha=c0925ebfa8ff84c209dd78898396865bbaaf93fab0fecc1078bcc62deac2ba37
 walker_hash=walker-0.3.0-XRiEnOXtAQBqvYqz6gCduKhtxZi3B9GhW1j8rKJRkLyF
-fleet_sha=747074510fa02cb6015014dfae7b83dae7e39c4365b5c2d40ab4502e5e21dc80
-fleet_hash=fleet_client-0.1.0-MTYeV2HgAABnA6HsA8UocbeP-vegmlqnarsHou7s4GT8
+fleet_sha=7ad44cc4a09dbac5ebf6be2117bec97fd15169d589d10031a99b3fb5378c0043
+fleet_hash=fleet_client-0.2.0-MTYeV3GKAABhdPvE9VdkAohSX0kdwcs0ObbeW34OMXcm
 [[ "$(sha256sum "$walker_archive" | cut -d' ' -f1)" == "$walker_sha" ]] || {
     echo 'Walker archive does not match source pin' >&2; exit 2;
 }
@@ -75,8 +75,8 @@ fi
 # continues to use sibling checkouts while developing each independent module.
 sed -i \
     -e 's@\.path = "../walker"@.path = "deps/walker"@' \
-    -e 's@\.path = "../fleet/client"@.path = "deps/fleet_client"@' \
-    -e 's@"src", "tools",@"src", "tools", "deps",@' \
+    -e 's@\.path = "../fleet"@.path = "deps/fleet_client"@' \
+    -e 's@"tools",@"tools", "deps",@' \
     "$stage/build.zig.zon"
 if rg -q '\.path = "\.\./' "$stage/build.zig.zon" || ! rg -q '"deps"' "$stage/build.zig.zon"; then
     echo 'packaged manifest still has workspace paths or lacks bundled dependencies' >&2

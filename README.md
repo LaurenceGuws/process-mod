@@ -123,13 +123,11 @@ package; its compile, source checks and tests still run there.
 
 ## Package/release boundary
 
-The existing `tools/package-bundle.sh` pins the **historical** Walker 0.3.0 and
-Fleet client 0.1.0/wire-v1 archives. It is not a publisher for this breaking source
-candidate; its old sibling-path rewrite cannot qualify the new manifest. Do not
-publish these sources under the existing 0.5.0 identity. The old hashes/version
-are not silently repurposed. A new independent Fleet client package, matched
-Workstation Tools package/version and released consumer hash require an explicit
-release qualification. None is published or installed by this source slice.
+`tools/package-bundle.sh` pins the Walker 0.3.0 archive and the new Fleet
+client 0.2.0 wire-v2 archive by both SHA-256 and Zig hash. It assembles the
+Workstation Tools 0.6.0 candidate with enclosed dependencies, rather than sibling
+paths. The older 0.5.0 archive remains untouched. Qualification of the complete
+release graph and consumers is required before publishing or installing it.
 
 `tools/qualification/consumer` now checks the JobId API shape, but a standalone
 archive proof still requires those newly selected immutable dependency inputs.
