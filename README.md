@@ -100,8 +100,8 @@ Job preparation and Fleet admission share these per-Job bounds:
   sealed** 128 KiB catalog union with other retained definitions. A locally valid
   request is not a promise of admission or capacity.
 
-Fleet's shared admission is 64 running / 128 retained or reserved Jobs. FIFO and
-five-minute stopped eviction are **not implemented** by this caller migration.
+Fleet's shared admission defaults to 64 running / 128 retained or reserved Jobs.
+The resident may evict eligible stopped Jobs after five minutes to admit new ones.
 Timeout is 1–86400 seconds (default six hours); stdin is at most 128 KiB, also
 subject to the complete 128 KiB encoded request bound. Each stream retains the
 common recent 1 MiB; there is no `output_limit_bytes` override. JSON reads split a
