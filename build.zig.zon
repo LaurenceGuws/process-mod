@@ -5,10 +5,10 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .walker = .{ .path = "../walker" },
-        .fleet_client = .{ .path = "../fleet/client" },
+        .fleet_client = .{ .path = "../fleet" },
     },
     .paths = .{
         "build.zig", "build.zig.zon", ".zigversion", ".zig-audit.json", "AGENTS.md",
-        "LICENSE", "README.md", "src", "tools",
+        "LICENSE",   "README.md",     "src",         "tools",
     },
 }

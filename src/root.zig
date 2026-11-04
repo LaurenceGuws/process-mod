@@ -4,7 +4,7 @@ const std = @import("std");
 
 /// Bounded synchronous child execution with exact process ownership.
 pub const process = @import("process.zig");
-/// Complete Fleet-store-fenced jobs without a Walker CLI or local job registry.
+/// Fleet-issued exact-ID Jobs without a Walker CLI or local job registry.
 pub const durable = @import("durable.zig");
 /// Bounded image input, independent of both process and durable state.
 pub const image = @import("image.zig");

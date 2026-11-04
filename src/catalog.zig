@@ -56,13 +56,12 @@ pub fn inputSchemaJson(tool: tools.Tool) []const u8 {
         .job_start =>
         \\{
         \\  "type":"object","properties":{
-        \\    "argv":{"type":"array","minItems":1,"maxItems":256,
+        \\    "argv":{"type":"array","minItems":1,"maxItems":64,
         \\      "items":{"type":"string","minLength":1,"maxLength":32768},
         \\      "description":"Exact immutable argv; 32768 combined bytes maximum."},
         \\    "cwd":{"type":"string","minLength":1,"maxLength":4096,"description":"Required working directory."},
         \\    "stdin":{"type":["string","null"],"maxLength":131072},
         \\    "timeout_seconds":{"type":"integer","minimum":1,"maximum":86400,"default":21600},
-        \\    "output_limit_bytes":{"type":"integer","minimum":4096,"maximum":536870912,"default":1048576},
         \\    "resources":{"type":"object","properties":{
         \\      "memory_max_bytes":{"type":"integer","minimum":0,"maximum":1152921504606846976},
         \\      "memory_pressure_bytes":{"type":"integer","minimum":0,"maximum":1152921504606846976},
@@ -78,24 +77,19 @@ pub fn inputSchemaJson(tool: tools.Tool) []const u8 {
         .job_read =>
         \\{
         \\  "type":"object","properties":{
-        \\    "ref":{"type":"object","properties":{
-        \\      "store":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-        \\      "id":{"type":"string","pattern":"^[0-9a-f]{32}$"}
-        \\    },"required":["store","id"],"additionalProperties":false},
+        \\    "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
         \\    "stdout_offset":{"type":"integer","minimum":0,"default":0},
         \\    "stderr_offset":{"type":"integer","minimum":0,"default":0},
         \\    "max_bytes":{"type":"integer","minimum":2,"maximum":32768,"default":24576}
-        \\  },"required":["ref"],"additionalProperties":false
+        \\  },"required":["job_id"],"additionalProperties":false
         \\}
         ,
         .job_cancel =>
         \\{
         \\  "type":"object","properties":{
-        \\    "ref":{"type":"object","properties":{
-        \\      "store":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-        \\      "id":{"type":"string","pattern":"^[0-9a-f]{32}$"}
-        \\    },"required":["store","id"],"additionalProperties":false}
-        \\  },"required":["ref"],"additionalProperties":false
+        \\    "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+        \\    "revision":{"type":"integer","minimum":0,"maximum":18446744073709551615}
+        \\  },"required":["job_id","revision"],"additionalProperties":false
         \\}
         ,
     };
@@ -124,26 +118,21 @@ pub fn outputSchemaJson(tool: tools.Tool) []const u8 {
         ,
         .job_start, .job_cancel =>
         \\{"type":"object","properties":{
-        \\  "ref":{"type":"object","properties":{
-        \\    "store":{"type":"string","pattern":"^[0-9a-f]{32}$"},
-        \\    "id":{"type":"string","pattern":"^[0-9a-f]{32}$"}
-        \\  },"required":["store","id"],"additionalProperties":false},
-        \\  "status":{"type":"string"},
-        \\  "reason":{"type":"string"},"view":{"type":"object"}
-        \\},"required":["ref","status"],"additionalProperties":false}
+        \\  "job_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+        \\  "status":{"type":"string"},"reason":{"type":"string"},"view":{"type":"object"}
+        \\},"required":["status"],"additionalProperties":false}
         ,
         .job_read =>
         \\{"type":"object","properties":{
         \\  "view":{"type":"object"},
-        \\  "metadata":{"type":"object"},
         \\  "stdout":{"type":"object","properties":{
-        \\    "offset":{"type":"integer"},"next":{"type":"integer"},"retained_end":{"type":"integer"},
-        \\    "text":{"type":"string"},"eof":{"type":"boolean"},"truncated":{"type":["boolean","null"]}
-        \\  },"required":["offset","next","retained_end","text","eof","truncated"]},
+        \\    "oldest":{"type":"integer"},"end":{"type":"integer"},"start":{"type":"integer"},
+        \\    "next":{"type":"integer"},"gap":{"type":"boolean"},"text":{"type":"string"}
+        \\  },"required":["oldest","end","start","next","gap","text"],"additionalProperties":false},
         \\  "stderr":{"type":"object","properties":{
-        \\    "offset":{"type":"integer"},"next":{"type":"integer"},"retained_end":{"type":"integer"},
-        \\    "text":{"type":"string"},"eof":{"type":"boolean"},"truncated":{"type":["boolean","null"]}
-        \\  },"required":["offset","next","retained_end","text","eof","truncated"]}
+        \\    "oldest":{"type":"integer"},"end":{"type":"integer"},"start":{"type":"integer"},
+        \\    "next":{"type":"integer"},"gap":{"type":"boolean"},"text":{"type":"string"}
+        \\  },"required":["oldest","end","start","next","gap","text"],"additionalProperties":false}
         \\},"required":["view","stdout","stderr"],"additionalProperties":false}
         ,
     };
@@ -157,7 +146,7 @@ pub fn validateArguments(tool: tools.Tool, args: Object) Error!void {
                 &.{ "argv", "cwd", "stdin", "timeout_seconds" }
             else
                 &.{ "command", "cwd", "stdin", "timeout_seconds" });
-            if (tool == .command) try validateArgv(args) else {
+            if (tool == .command) try validateArgv(args, process.max_arguments) else {
                 const line = try requiredString(args, "command");
                 if (line.len > 30 * 1024) return error.InvalidArguments;
             }
@@ -172,25 +161,22 @@ pub fn validateArguments(tool: tools.Tool, args: Object) Error!void {
             try path(args, "path");
         },
         .job_start => {
-            try only(args, &.{ "argv", "cwd", "stdin", "timeout_seconds", "output_limit_bytes", "resources" });
-            try validateArgv(args);
+            try only(args, &.{ "argv", "cwd", "stdin", "timeout_seconds", "resources" });
+            try validateArgv(args, durable.max_arguments);
             try path(args, "cwd");
             try stdin(args);
             // zig-audit: acknowledge discard
             // reason: Admission validates each option before effects; typed request construction reads it again.
             _ = try optionalUnsigned(u32, args, "timeout_seconds", 21600, 1, 86400);
             // zig-audit: acknowledge discard
-            // reason: Admission checks the retention bound but does not own its execution.
-            _ = try optionalUnsigned(u64, args, "output_limit_bytes", 1048576, 4096, 536870912);
-            // zig-audit: acknowledge discard
             // reason: Admission validates the full resource object; Fleet enforces typed values at submission.
             _ = try resources(args);
         },
         .job_read => {
-            try only(args, &.{ "ref", "stdout_offset", "stderr_offset", "max_bytes" });
+            try only(args, &.{ "job_id", "stdout_offset", "stderr_offset", "max_bytes" });
             // zig-audit: acknowledge discard
-            // reason: The full store-fenced reference is validated before model-facing Activity admission.
-            _ = try requiredRef(args);
+            // reason: The exact Fleet-issued identity is validated before model-facing Activity admission.
+            _ = try requiredJobId(args);
             // zig-audit: acknowledge discard
             // reason: Numeric cursor admission happens before the later typed Fleet read.
             _ = try optionalUnsigned(u64, args, "stdout_offset", 0, 0, std.math.maxInt(u64));
@@ -202,10 +188,13 @@ pub fn validateArguments(tool: tools.Tool, args: Object) Error!void {
             _ = try optionalUnsigned(u32, args, "max_bytes", 24576, 2, 32768);
         },
         .job_cancel => {
-            try only(args, &.{"ref"});
+            try only(args, &.{ "job_id", "revision" });
             // zig-audit: acknowledge discard
-            // reason: The store-fenced identity is checked without requesting a cancellation.
-            _ = try requiredRef(args);
+            // reason: The exact Fleet-issued identity is checked without requesting a cancellation.
+            _ = try requiredJobId(args);
+            // zig-audit: acknowledge discard
+            // reason: Stop must carry prior intent authority, never borrow the latest revision at dispatch.
+            _ = try requiredRevision(args);
         },
     }
 }
@@ -276,66 +265,53 @@ pub fn call(context: tools.Context, tool: tools.Tool, args: Object) Error!Value 
                 .cwd = try requiredString(args, "cwd"),
                 .stdin = try optionalInput(args),
                 .timeout_seconds = try optionalUnsigned(u32, args, "timeout_seconds", 21600, 1, 86400),
-                .output_limit_bytes = try optionalUnsigned(u64, args, "output_limit_bytes", 1048576, 4096, 536870912),
                 .resources = try resources(args),
             });
             var output: Object = .empty;
-            try put(a, &output, "ref", try refValue(a, started.ref));
-            switch (started.submission) {
-                .recorded => |view| {
-                    try put(a, &output, "status", .{ .string = "recorded" });
+            try put(a, &output, "status", .{ .string = @tagName(started) });
+            switch (started) {
+                .started, .stopped_unconfirmed => |view| {
+                    try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &view.job_id) });
                     try put(a, &output, "view", try viewValue(a, view));
                 },
-                .rejected => |reason| {
-                    try put(a, &output, "status", .{ .string = "rejected" });
-                    try put(a, &output, "reason", .{ .string = @tagName(reason) });
-                },
-                .indeterminate => {
-                    try put(a, &output, "status", .{ .string = "indeterminate" });
-                },
+                .pending => |id| try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &id) }),
+                .rejected => |reason| try put(a, &output, "reason", .{ .string = @tagName(reason) }),
+                .uncertain => {}, // Fleet may have accepted. No caller ID or mutation replay.
             }
             return .{ .object = output };
         },
         .job_read => {
-            const ref = try requiredRef(args);
+            const id = try requiredJobId(args);
             const max_bytes = try optionalUnsigned(u32, args, "max_bytes", 24576, 2, 32768);
-            const buffer = a.alloc(u8, max_bytes) catch return error.OutOfMemory;
-            defer a.free(buffer);
-            // Lifecycle and stream windows are separate facts; one is not a substitute for the other.
-            const observation = try tools.jobObserve(context, ref);
-            const windows = try tools.jobRead(context, .{
-                .ref = ref,
-                .stdout = try optionalUnsigned(u64, args, "stdout_offset", 0, 0, std.math.maxInt(u64)),
-                .stderr = try optionalUnsigned(u64, args, "stderr_offset", 0, 0, std.math.maxInt(u64)),
-                .max_bytes = max_bytes,
-            }, buffer);
+            // Lifecycle and the two stream windows are separate observations, not an atomic snapshot.
+            const view = try tools.jobObserve(context, id);
+            const stdout = try tools.jobRead(context, .{
+                .job_id = id,
+                .stream = .stdout,
+                .cursor = try optionalUnsigned(u64, args, "stdout_offset", 0, 0, std.math.maxInt(u64)),
+                .max_bytes = max_bytes / 2,
+            });
+            defer a.free(stdout.bytes);
+            const stderr = try tools.jobRead(context, .{
+                .job_id = id,
+                .stream = .stderr,
+                .cursor = try optionalUnsigned(u64, args, "stderr_offset", 0, 0, std.math.maxInt(u64)),
+                .max_bytes = max_bytes - max_bytes / 2,
+            });
+            defer a.free(stderr.bytes);
             var output: Object = .empty;
-            try put(a, &output, "view", try viewValue(a, observation.view));
-            try put(a, &output, "stdout", try windowValue(a, windows.stdout));
-            try put(a, &output, "stderr", try windowValue(a, windows.stderr));
-            if (observation.metadata) |meta| try put(a, &output, "metadata", try metadataValue(a, meta));
+            try put(a, &output, "view", try viewValue(a, view));
+            try put(a, &output, "stdout", try windowValue(a, stdout));
+            try put(a, &output, "stderr", try windowValue(a, stderr));
             return .{ .object = output };
         },
         .job_cancel => {
-            const ref = try requiredRef(args);
-            const cancelled = try tools.jobCancel(context, ref);
+            const id = try requiredJobId(args);
+            const cancelled = try tools.jobCancel(context, .{ .job_id = id, .revision = try requiredRevision(args) });
             var output: Object = .empty;
-            try put(a, &output, "ref", try refValue(a, ref));
-            switch (cancelled) {
-                .stop_requested => |view| {
-                    try put(a, &output, "status", .{ .string = "stop_requested" });
-                    try put(a, &output, "view", try viewValue(a, view));
-                },
-                .already_finished => |view| {
-                    try put(a, &output, "status", .{ .string = "already_finished" });
-                    try put(a, &output, "view", try viewValue(a, view));
-                },
-                .rejected => |reason| {
-                    try put(a, &output, "status", .{ .string = "rejected" });
-                    try put(a, &output, "reason", .{ .string = @tagName(reason) });
-                },
-                .indeterminate => try put(a, &output, "status", .{ .string = "indeterminate" }),
-            }
+            try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &id) });
+            try put(a, &output, "status", .{ .string = @tagName(cancelled) });
+            if (cancelled == .stop_requested) try put(a, &output, "view", try viewValue(a, cancelled.stop_requested));
             return .{ .object = output };
         },
     }
@@ -380,9 +356,9 @@ fn stdin(args: Object) Error!void {
     }
 }
 
-fn validateArgv(args: Object) Error!void {
+fn validateArgv(args: Object, max_arguments: usize) Error!void {
     const value = args.get("argv") orelse return error.InvalidArguments;
-    if (value != .array or value.array.items.len == 0 or value.array.items.len > process.max_arguments)
+    if (value != .array or value.array.items.len == 0 or value.array.items.len > max_arguments)
         return error.InvalidArguments;
     var total: usize = 0;
     for (value.array.items) |item| {
@@ -447,28 +423,22 @@ fn resources(args: Object) Error!durable.Resources {
     return out;
 }
 
-fn requiredRef(args: Object) Error!durable.Ref {
-    const value = args.get("ref") orelse return error.InvalidArguments;
-    if (value != .object) return error.InvalidArguments;
-    try only(value.object, &.{ "store", "id" });
-    return .{
-        .store = try decode16(try requiredString(value.object, "store")),
-        .id = try decode16(try requiredString(value.object, "id")),
-    };
+fn requiredJobId(args: Object) Error!durable.JobId {
+    const value = try requiredString(args, "job_id");
+    if (value.len != 32) return error.InvalidArguments;
+    for (value) |digit| {
+        if (!std.ascii.isDigit(digit) and (digit < 'a' or digit > 'f')) return error.InvalidArguments;
+    }
+    return value[0..32].*;
 }
 
-fn decode16(value: []const u8) Error![16]u8 {
-    if (value.len != 32) return error.InvalidArguments;
-    var result: [16]u8 = undefined;
-    for (&result, 0..) |*byte, at| {
-        const pair = value[at * 2 ..][0..2];
-        for (pair) |digit| {
-            if (!std.ascii.isDigit(digit) and (digit < 'a' or digit > 'f'))
-                return error.InvalidArguments;
-        }
-        byte.* = std.fmt.parseInt(u8, pair, 16) catch return error.InvalidArguments;
-    }
-    return result;
+fn requiredRevision(args: Object) Error!u64 {
+    const value = args.get("revision") orelse return error.InvalidArguments;
+    return switch (value) {
+        .integer => |n| if (n >= 0) @intCast(n) else error.InvalidArguments,
+        .number_string => |n| std.fmt.parseInt(u64, n, 10) catch error.InvalidArguments,
+        else => error.InvalidArguments,
+    };
 }
 
 fn hex(a: Allocator, bytes: []const u8) Error![]const u8 {
@@ -503,79 +473,34 @@ fn optionalTag(number: anytype) Value {
     return if (number) |value| .{ .string = @tagName(value) } else .null;
 }
 
-fn refValue(a: Allocator, ref: durable.Ref) Error!Value {
+fn viewValue(a: Allocator, view: durable.View) Error!Value {
     var output: Object = .empty;
-    try put(a, &output, "store", .{ .string = try hex(a, &ref.store) });
-    try put(a, &output, "id", .{ .string = try hex(a, &ref.id) });
-    return .{ .object = output };
-}
-
-fn resourcesValue(a: Allocator, value: durable.Resources) Error!Value {
-    var output: Object = .empty;
-    inline for (@typeInfo(durable.Resources).@"struct".field_names) |name| {
-        if (@field(value, name)) |number| try put(a, &output, name, int(number));
-    }
-    return .{ .object = output };
-}
-
-fn viewValue(a: Allocator, view: @import("fleet_client").View) Error!Value {
-    var output: Object = .empty;
-    try put(a, &output, "ref", try refValue(a, view.ref));
-    try put(a, &output, "spec_hash", .{ .string = try hex(a, &view.spec_hash) });
-    try put(a, &output, "revision", int(view.revision));
-    try put(a, &output, "created_at", int(view.created_at));
-    try put(a, &output, "ended_at", optionalInt(view.ended_at));
-    try put(a, &output, "admission", .{ .string = @tagName(view.admission) });
-    try put(a, &output, "tree", .{ .string = @tagName(view.tree) });
-    try put(a, &output, "hold", .{ .bool = view.hold });
-    try put(a, &output, "hold_reason", optionalTag(view.hold_reason));
-    try put(a, &output, "observed_at_ms", int(view.observed_at_ms));
-    try put(a, &output, "rejection", optionalTag(view.rejection));
-    try put(a, &output, "outcome", .{ .string = @tagName(view.outcome) });
+    try put(a, &output, "job_id", .{ .string = try a.dupe(u8, &view.job_id) });
+    try put(a, &output, "creating", .{ .bool = view.creating });
+    try put(a, &output, "desired", optionalTag(view.desired));
+    try put(a, &output, "revision", if (view.revision) |revision|
+        if (std.math.cast(i64, revision)) |n| int(n) else .{ .number_string = try std.fmt.allocPrint(a, "{d}", .{revision}) }
+    else
+        .null);
+    try put(a, &output, "run_id", if (view.run_id) |id| .{ .string = try a.dupe(u8, &id) } else .null);
+    try put(a, &output, "run_started", .{ .bool = view.run_started });
+    try put(a, &output, "binding_recorded", .{ .bool = view.binding_recorded });
+    try put(a, &output, "authorization_recorded", .{ .bool = view.authorization_recorded });
+    try put(a, &output, "result_run_id", if (view.result_run_id) |id| .{ .string = try a.dupe(u8, &id) } else .null);
+    try put(a, &output, "outcome", optionalTag(view.outcome));
     try put(a, &output, "exit_code", optionalInt(view.exit_code));
     try put(a, &output, "signal", optionalInt(view.signal));
-    try put(a, &output, "cause", .{ .string = @tagName(view.cause) });
-    try put(a, &output, "sealed", .{ .bool = view.sealed });
-    try put(a, &output, "retired", .{ .bool = view.retired });
-    try put(a, &output, "timeout_seconds", int(view.timeout_seconds));
-    try put(a, &output, "output_limit_bytes", int(view.output_limit_bytes));
-    try put(a, &output, "effective", try resourcesValue(a, view.effective));
-    try put(a, &output, "memory_granularity_bytes", optionalInt(view.memory_granularity_bytes));
-    try put(a, &output, "cpu_period_us", optionalInt(view.cpu_period_us));
-    var produced: std.json.Array = .init(a);
-    var retained: std.json.Array = .init(a);
-    var truncated: std.json.Array = .init(a);
-    for (0..2) |index| {
-        produced.append(optionalInt(view.produced[index])) catch return error.OutOfMemory;
-        retained.append(int(view.retained[index])) catch return error.OutOfMemory;
-        truncated.append(if (view.truncated[index]) |flag| .{ .bool = flag } else .null) catch
-            return error.OutOfMemory;
-    }
-    try put(a, &output, "produced", .{ .array = produced });
-    try put(a, &output, "retained", .{ .array = retained });
-    try put(a, &output, "truncated", .{ .array = truncated });
     return .{ .object = output };
 }
 
-fn metadataValue(a: Allocator, meta: @import("fleet_client").protocol.Metadata) Error!Value {
+fn windowValue(a: Allocator, window: durable.Window) Error!Value {
     var output: Object = .empty;
-    try put(a, &output, "program", .{ .string = try textOutput(a, meta.program) });
-    try put(a, &output, "cwd", .{ .string = try textOutput(a, meta.cwd) });
-    var arguments: std.json.Array = .init(a);
-    for (meta.argv) |arg| arguments.append(.{ .string = try textOutput(a, arg) }) catch return error.OutOfMemory;
-    try put(a, &output, "argv", .{ .array = arguments });
-    try put(a, &output, "resources", try resourcesValue(a, meta.resources));
-    return .{ .object = output };
-}
-
-fn windowValue(a: Allocator, window: @import("fleet_client").protocol.Window) Error!Value {
-    var output: Object = .empty;
-    try put(a, &output, "offset", int(window.offset));
+    try put(a, &output, "oldest", int(window.oldest));
+    try put(a, &output, "end", int(window.end));
+    try put(a, &output, "start", int(window.start));
     try put(a, &output, "next", int(window.next));
-    try put(a, &output, "retained_end", int(window.retained_end));
-    try put(a, &output, "eof", .{ .bool = window.eof });
-    try put(a, &output, "truncated", if (window.truncated) |flag| .{ .bool = flag } else .null);
-    try put(a, &output, "text", .{ .string = try textOutput(a, window.data) });
+    try put(a, &output, "gap", .{ .bool = window.gap });
+    try put(a, &output, "text", .{ .string = try textOutput(a, window.bytes) });
     return .{ .object = output };
 }
 
@@ -597,20 +522,22 @@ fn textOutput(a: Allocator, bytes: []const u8) Error![]const u8 {
     return output.toOwnedSlice(a) catch error.OutOfMemory;
 }
 
-test "store and ID must both be precise lowercase hex" {
+test "Job identity and prior cancellation revision are exact and mandatory" {
     const a = std.testing.allocator;
     var input: Object = .empty;
     defer input.deinit(a);
-    var ref: Object = .empty;
-    defer ref.deinit(a);
-    try put(a, &ref, "store", .{ .string = "0123456789abcdef0123456789abcdef" });
-    try put(a, &ref, "id", .{ .string = "ffffffffffffffffffffffffffffffff" });
-    try put(a, &input, "ref", .{ .object = ref });
-    const parsed = try requiredRef(input);
-    try std.testing.expectEqual(@as(u8, 0x01), parsed.store[0]);
-    try std.testing.expectEqual(@as(u8, 0xff), parsed.id[15]);
-    try put(a, &ref, "store", .{ .string = "0123456789abcdef0123456789abcdeF" });
-    try put(a, &input, "ref", .{ .object = ref });
+    try put(a, &input, "job_id", .{ .string = "0123456789abcdef0123456789abcdef" });
+    try std.testing.expectEqualStrings("0123456789abcdef0123456789abcdef", &(try requiredJobId(input)));
+    try std.testing.expectError(error.InvalidArguments, validateArguments(.job_cancel, input));
+    try put(a, &input, "revision", int(7));
+    try validateArguments(.job_cancel, input);
+    try put(a, &input, "job_id", .{ .string = "0123456789abcdef0123456789abcdeF" });
+    try std.testing.expectError(error.InvalidArguments, validateArguments(.job_cancel, input));
+    try put(a, &input, "job_id", .{ .string = "ffffffffffffffffffffffffffffffff" });
+    try put(a, &input, "revision", int(-1));
+    try std.testing.expectError(error.InvalidArguments, validateArguments(.job_cancel, input));
+    try put(a, &input, "revision", int(7));
+    try put(a, &input, "ref", .null);
     try std.testing.expectError(error.InvalidArguments, validateArguments(.job_cancel, input));
 }
 
@@ -679,42 +606,97 @@ test "JSON callers use the same exact command execution without Fleet" {
     try std.testing.expect(result.object.get("signal").? == .null);
     try std.testing.expectError(error.FleetNotConfigured, call(context, .job_cancel, blk: {
         var item: Object = .empty;
-        var ref: Object = .empty;
-        try put(a, &ref, "store", .{ .string = "0123456789abcdef0123456789abcdef" });
-        try put(a, &ref, "id", .{ .string = "ffffffffffffffffffffffffffffffff" });
-        try put(a, &item, "ref", .{ .object = ref });
+        try put(a, &item, "job_id", .{ .string = "ffffffffffffffffffffffffffffffff" });
+        try put(a, &item, "revision", int(1));
         break :blk item;
     }));
 }
 
-test "native lifecycle observation retains separate store fence and evidence dimensions" {
+test "Job evidence retains unknowns and exact intent authority without a store or invented terminal state" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const view: @import("fleet_client").View = .{
-        .ref = .{ .store = @splat(0xaa), .id = @splat(0xbb) },
-        .spec_hash = @splat(0x12),
-        .created_at = 1234,
-        .admission = .proven,
-        .tree = .populated,
-        .outcome = .pending,
-        .hold = true,
-        .hold_reason = .authorization_mismatch,
-        .timeout_seconds = 60,
-        .output_limit_bytes = 4096,
-        .produced = .{ null, 33 },
-        .retained = .{ 10, 20 },
-        .truncated = .{ null, true },
+    const view: durable.View = .{
+        .job_id = @splat('b'),
+        .creating = false,
+        .desired = .running,
+        .revision = 7,
+        .run_id = @splat('c'),
+        .run_started = true,
+        .binding_recorded = true,
+        .authorization_recorded = true,
+        .result_run_id = null,
+        .outcome = null,
+        .exit_code = null,
+        .signal = null,
     };
     const serialized = (try viewValue(a, view)).object;
-    const ref = serialized.get("ref").?.object;
-    try std.testing.expectEqualStrings("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref.get("store").?.string);
-    try std.testing.expectEqualStrings("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", ref.get("id").?.string);
-    try std.testing.expectEqualStrings("proven", serialized.get("admission").?.string);
-    try std.testing.expectEqualStrings("populated", serialized.get("tree").?.string);
-    try std.testing.expectEqualStrings("pending", serialized.get("outcome").?.string);
-    try std.testing.expect(serialized.get("hold").?.bool);
-    try std.testing.expect(serialized.get("produced").?.array.items[0] == .null);
-    try std.testing.expect(serialized.get("truncated").?.array.items[0] == .null);
-    try std.testing.expect(serialized.get("truncated").?.array.items[1].bool);
+    try std.testing.expectEqualStrings("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", serialized.get("job_id").?.string);
+    try std.testing.expectEqualStrings("running", serialized.get("desired").?.string);
+    try std.testing.expectEqual(@as(i64, 7), serialized.get("revision").?.integer);
+    try std.testing.expect(serialized.get("outcome").? == .null);
+    try std.testing.expect(serialized.get("result_run_id").? == .null);
+    try std.testing.expect(serialized.get("run_started").?.bool);
+    try std.testing.expect(!serialized.contains("ref"));
+    const window = (try windowValue(a, .{
+        .job_id = view.job_id,
+        .oldest = 50,
+        .end = 100,
+        .start = 50,
+        .next = 53,
+        .gap = true,
+        .bytes = "abc",
+    })).object;
+    try std.testing.expect(window.get("gap").?.bool);
+    try std.testing.expectEqual(@as(i64, 50), window.get("start").?.integer);
+    try std.testing.expect(!window.contains("eof"));
+}
+
+test "full u64 intent revisions round trip without rounding or borrowing newer authority" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const request = try std.json.parseFromSliceLeaky(Value, a,
+        \\{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","revision":18446744073709551615}
+    , .{});
+    try validateArguments(.job_cancel, request.object);
+    try std.testing.expectEqual(std.math.maxInt(u64), try requiredRevision(request.object));
+    var view: durable.View = .{
+        .job_id = @splat('a'),
+        .creating = false,
+        .desired = .running,
+        .revision = std.math.maxInt(u64),
+        .run_id = null,
+        .run_started = false,
+        .binding_recorded = false,
+        .authorization_recorded = false,
+        .result_run_id = null,
+        .outcome = null,
+        .exit_code = null,
+        .signal = null,
+    };
+    const encoded = try std.json.Stringify.valueAlloc(a, try viewValue(a, view), .{});
+    const decoded = try std.json.parseFromSliceLeaky(Value, a, encoded, .{});
+    try std.testing.expectEqual(view.revision.?, try requiredRevision(decoded.object));
+    view.revision = null;
+    try std.testing.expect((try viewValue(a, view)).object.get("revision").? == .null);
+}
+
+test "Job JSON count bound matches typed Fleet admission, not short command count" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var arguments: std.json.Array = .init(a);
+    for (0..64) |_| try arguments.append(.{ .string = "x" });
+    var input: Object = .empty;
+    try put(a, &input, "argv", .{ .array = arguments });
+    try put(a, &input, "cwd", .{ .string = "." });
+    try validateArguments(.job_start, input);
+    try arguments.append(.{ .string = "x" });
+    try put(a, &input, "argv", .{ .array = arguments });
+    try std.testing.expectError(error.InvalidArguments, validateArguments(.job_start, input));
+    try validateArguments(.command, input);
+    const schema = try std.json.parseFromSliceLeaky(Value, a, inputSchemaJson(.job_start), .{});
+    const argv_schema = schema.object.get("properties").?.object.get("argv").?;
+    try std.testing.expectEqual(@as(i64, durable.max_arguments), argv_schema.object.get("maxItems").?.integer);
 }

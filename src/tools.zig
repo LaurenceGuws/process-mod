@@ -97,29 +97,24 @@ pub fn imageRead(context: Context, path: []const u8) Error!image.Image {
     return image.read(context.allocator, context.init.io, resolved);
 }
 
-/// Start one durable Fleet job; return the complete identity even on uncertain submission.
+/// Start one durable Fleet job; preserve acceptance without inventing identity after reply loss.
 pub fn jobStart(context: Context, request: durable.Request) Error!durable.Started {
     return durable.start(try durableContext(context), request);
 }
 
 /// Observe Fleet's original lifecycle evidence without inferring a terminal state.
-pub fn jobObserve(context: Context, ref: durable.Ref) Error!durable.Observation {
-    return durable.observe(try durableContext(context), ref);
+pub fn jobObserve(context: Context, id: durable.JobId) Error!durable.View {
+    return durable.observe(try durableContext(context), id);
 }
 
 /// Read independently cursor-addressed raw stdout and stderr windows.
-pub fn jobRead(context: Context, request: durable.ReadRequest, buffer: []u8) Error!durable.Streams {
-    return durable.read(try durableContext(context), request, buffer);
+pub fn jobRead(context: Context, request: durable.ReadRequest) Error!durable.Window {
+    return durable.read(try durableContext(context), request);
 }
 
 /// Request cancellation without treating an accepted stop as a completed exit.
-pub fn jobCancel(context: Context, ref: durable.Ref) Error!durable.Cancel {
-    return durable.cancel(try durableContext(context), ref);
-}
-
-/// Retire an exact completed record, subject to Fleet's revision and HOLD fencing.
-pub fn jobRetire(context: Context, token: durable.RetireToken) Error!durable.Retire {
-    return durable.retire(try durableContext(context), token);
+pub fn jobCancel(context: Context, request: durable.StopRequest) Error!durable.Cancel {
+    return durable.cancel(try durableContext(context), request);
 }
 
 fn durableContext(context: Context) Error!durable.Context {
@@ -224,8 +219,5 @@ test "short command and Bash shell use Walker without a Fleet endpoint" {
     defer login.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("direct-value", login.stdout);
     try std.testing.expectEqual(@as(u8, 0), login.term.?.exited);
-    try std.testing.expectError(error.FleetNotConfigured, jobObserve(context, .{
-        .store = @splat(1),
-        .id = @splat(2),
-    }));
+    try std.testing.expectError(error.FleetNotConfigured, jobObserve(context, @splat('a')));
 }

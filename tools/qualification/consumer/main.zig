@@ -6,6 +6,6 @@ const workstation = @import("workstation_tools");
 pub fn main() void {
     std.debug.assert(@sizeOf(workstation.Tool) > 0);
     std.debug.assert(@sizeOf(workstation.Context) > 0);
-    std.debug.assert(@sizeOf(workstation.durable.Ref) == 32);
+    std.debug.assert(@sizeOf(workstation.durable.JobId) == 32);
     std.debug.assert(@sizeOf(workstation.process.Result) > 0);
 }

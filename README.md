@@ -12,7 +12,7 @@ another process supervisor.
 | `shell` | Same short-child path, with an explicit history-isolated Bash login command. |
 | `image_read` | Workstation Tools reads one bounded PNG/JPEG and validates its bytes. |
 | `job_start` | Workstation Tools constructs immutable input; Fleet alone admits, executes and records the durable job. |
-| `job_observe`, `job_read`, `job_cancel`, `job_retire` | Fleet's native client returns original lifecycle evidence and independently cursor-addressed raw streams. |
+| `job_observe`, `job_read`, `job_cancel` | Fleet's Job client returns common Resident evidence and independently addressed rolling streams. |
 
 There is **no** Walker CLI client, alternate durable backend, local job registry,
 saved PID authority, or second retained log. `src/support.zig`, `src/walker.zig`
@@ -45,31 +45,72 @@ feature is intentionally absent rather than advertised as best-effort.
 
 ## Durable jobs
 
-The native Fleet client (`fleet_client` 0.1.0) is a separate API from Walker's
-local child primitive. The endpoint is explicit: no PATH lookup, CLI, socket
-auto-discovery, or root fallback. It uses `hello`, `submit`, `observe`, `read`,
-`cancel` and `retire`. Workstation Tools resolves argv[0] and cwd, constructs a
-complete canonical environment, and retains the original argument vector.
+This is an **unreleased matched-source wire-v2 candidate**, not the published
+0.5.0/wire-v1 package. The deliberate cutover stops old owners and recreates fresh
+state; no reference translator or old executor is retained. The manifest uses
+sibling `../fleet` and `../walker` source candidates. Nothing here asserts an
+installed service or released consumer has been migrated.
 
-The caller keeps the **complete `Ref { store, id }`**. An ID without its store
-is not an authority. A lost mutation reply is an *indeterminate effect*, not a
-rejection; callers observe the same Ref and must not generate another ID and
-blindly retry. A recorded submit is durable intent, not proof of admission or
-execution. Retirement requires exact Ref, spec hash and revision, with Fleet's
-HOLD/recovery checks still authoritative.
+Workstation Tools resolves only the executable path and cwd, preserves the
+original argv, and supplies a complete sorted environment and stdin to Fleet.
+One Resident owns creation, execution, containment, deadlines, output and recovery.
+The explicit socket has no discovery, CLI, alternate backend or root fallback.
 
-For model tools, `job_start` returns `{ ref: {store,id}, status, view? }`;
-`job_read` presents a Fleet observation alongside independently addressed text
-windows, and `job_cancel` returns an explicit outcome. Both identity fields are
-32-character lowercase hex. The typed API additionally exposes `jobObserve`
-and `jobRetire`; retirement is deliberately not an agent-callable tool.
+Fleet allocates one 32-character lowercase hexadecimal **Job ID**. `job_start`
+creates exactly once, then waits read-only for that exact accepted Job:
 
-Fleet limits: stdin 128 KiB, job timeout 1–86400 seconds (default six hours),
-per-stream retention 4 KiB–512 MiB (default 1 MiB), combined read windows
-2–32768 bytes (default 24576). Requested whole-job resources are optional and
-must be enforced by Fleet or rejected before child execution. The native client
-returns original bytes and independent stream cursors; model-visible text
-rendering is a consumer responsibility.
+- `started`: `job_id` and `view` contain historical launch evidence, not current health;
+- `pending`: `job_id` is known accepted, but launch confirmation is unfinished;
+- `stopped_unconfirmed`: `job_id` and `view` show stopped without launch confirmation;
+- `rejected`: `reason` is a definite pre-effect refusal;
+- `uncertain`: the creation reply was lost; **no Job ID is fabricated**. Do not blindly resubmit.
+
+`job_read` requires `job_id`; it returns one common `view` and separate rolling
+stdout/stderr windows. View and windows are not an atomic snapshot. `desired`
+and `revision` in the view are the same exact intent read, not a Job-state
+revision. Unknown run/result fields stay null; launch and recorded bindings do
+not assert current kernel health. Streams expose original-byte `oldest`, `end`,
+`start`, `next`, `gap` and rendered `text`; `gap` means the requested bytes were
+overwritten. No prefix log, EOF, sealed terminal record or metadata API is invented.
+
+`job_cancel` requires `job_id` **and its previously observed intent `revision`**.
+It sends that pair once: `stop_requested` returns updated intent, not completed
+drain; `changed` refuses stale authority. A lost or unusable post-send reply
+(including malformed content, trailing bytes, decode allocation failure or a
+different returned Job ID) is `uncertain`, not an ordinary failure or a successful
+stop. The JSON result retains the requested `job_id`; typed callers retain their
+request. Observe that known ID read-only; never blindly replay the mutation.
+It never reads the latest revision to consume an unseen request. All u64 revision
+values round-trip exactly as JSON integers. The typed API additionally exposes
+`jobObserve`; the removed wire-v1 `jobRetire` has no replacement in this contract.
+Operator removal remains Fleet's common CLI authority.
+
+Job preparation and Fleet admission share these per-Job bounds:
+
+- argv: 1–64 elements, no NUL. Typed preparation requires nonempty argv0 to resolve
+  the executable; empty later arguments are preserved. The JSON catalog retains
+  its stricter nonempty-element rule. WST also limits combined argv to 32 KiB;
+  Fleet has no separate aggregate argv-byte limit. Short `command` retains its
+  distinct 256-argument limit.
+- complete normalized environment: 0–64 unique entries; ASCII identifier keys
+  `[A-Za-z_][A-Za-z0-9_]*` of 1–128 bytes; values of 0–4096 bytes without NUL.
+  Empty and multiline values are preserved. These checks apply **after** the
+  existing child-environment recipe and optional markers. Invalid or excess
+  entries reject the whole request locally; nothing is dropped or truncated.
+- WST also bounds combined environment key/value bytes to 128 KiB and the whole
+  encoded request to 128 KiB. JSON expansion can exceed that bound even when
+  every individual limit fits. Fleet must additionally fit the accepted **and
+  sealed** 128 KiB catalog union with other retained definitions. A locally valid
+  request is not a promise of admission or capacity.
+
+Fleet's shared admission is 64 running / 128 retained or reserved Jobs. FIFO and
+five-minute stopped eviction are **not implemented** by this caller migration.
+Timeout is 1–86400 seconds (default six hours); stdin is at most 128 KiB, also
+subject to the complete 128 KiB encoded request bound. Each stream retains the
+common recent 1 MiB; there is no `output_limit_bytes` override. JSON reads split a
+2–32768-byte total budget (default 24576) between the two streams. Optional typed
+whole-Job resources must be enforced by Fleet or rejected, never silently ignored.
+Old `{store,id}` references and removed options fail admission before effects.
 
 ## Build and qualification
 
@@ -83,33 +124,16 @@ Walker and Fleet client checkouts are selected in `build.zig.zon`:
 checkout. The Git-specific audit is skipped when verifying an unpacked Zig
 package; its compile, source checks and tests still run there.
 
-## Self-contained package
+## Package/release boundary
 
-The source manifest's `../walker` and `../fleet/client` dependencies are valid
-only for coordinated development. `tools/package-bundle.sh` assembles a separate
-package containing the **exact pinned Walker 0.3.0 and Fleet client 0.1.0**
-sources from their independently qualified archives. Its generated manifest
-refers to `deps/walker` and `deps/fleet_client` *inside the package*, never to a
-consumer's sibling checkout. The package does not install either dependency or
-change their independent source ownership.
+The existing `tools/package-bundle.sh` pins the **historical** Walker 0.3.0 and
+Fleet client 0.1.0/wire-v1 archives. It is not a publisher for this breaking source
+candidate; its old sibling-path rewrite cannot qualify the new manifest. Do not
+publish these sources under the existing 0.5.0 identity. The old hashes/version
+are not silently repurposed. A new independent Fleet client package, matched
+Workstation Tools package/version and released consumer hash require an explicit
+release qualification. None is published or installed by this source slice.
 
-To assemble and qualify privately, with absolute paths to the two accepted
-dependency archives:
-
-    bash tools/package-bundle.sh ABS_OUTPUT_DIR ABS_WALKER_ARCHIVE ABS_FLEET_CLIENT_ARCHIVE --qualification
-    bash tools/test-bundle.sh ABS_OUTPUT_DIR/workstation_tools-0.5.0.tar.gz ABS_FRESH_EVIDENCE_DIR
-
-The packager verifies both SHA-256 and Zig package hashes, normalizes archive
-content, and publishes without replacing an existing filename. Its input hashes
-are deliberately pinned in the script: changing a dependency requires an
-explicit Workstation Tools release decision. A clean source checkout may omit
-`--qualification`; a dirty source checkout cannot claim a clean release.
-
-Another repository can then use Zig's package fetch with the archive path:
-
-    zig fetch --save=workstation_tools /absolute/path/workstation_tools-0.5.0.tar.gz
-
-The consumer uses `b.dependency("workstation_tools", ...).module("workstation_tools")`
-and does not need the Walker or Fleet repositories beside it. A private local
-archive is not a public URL or hosted release. Cross-repository qualification,
-review and an attended installed Remoter cutover remain separate gates.
+`tools/qualification/consumer` now checks the JobId API shape, but a standalone
+archive proof still requires those newly selected immutable dependency inputs.
+The source gates and matched HTTP proof are not a self-contained release proof.
