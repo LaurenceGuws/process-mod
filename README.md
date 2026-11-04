@@ -123,7 +123,7 @@ package; its compile, source checks and tests still run there.
 
 ## Package/release boundary
 
-`tools/package-bundle.sh` pins the Walker 0.3.0 archive and the new Fleet
+`tools/package-bundle.sh` pins the Walker 0.3.1 archive and the new Fleet
 client 0.2.0 wire-v2 archive by both SHA-256 and Zig hash. It assembles the
 Workstation Tools 0.6.0 candidate with enclosed dependencies, rather than sibling
 paths. The older 0.5.0 archive remains untouched. Qualification of the complete

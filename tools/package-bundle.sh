@@ -24,8 +24,8 @@ fleet_archive=$3
 }
 
 # These are source-owned pins, not names guessed from the current sibling checkout.
-walker_sha=c0925ebfa8ff84c209dd78898396865bbaaf93fab0fecc1078bcc62deac2ba37
-walker_hash=walker-0.3.0-XRiEnOXtAQBqvYqz6gCduKhtxZi3B9GhW1j8rKJRkLyF
+walker_sha=402ff2b2ae3bcbb9dde82aa56b137309dbe44101767718737e2b2181f5e97248
+walker_hash=walker-0.3.1-XRiEnKwsAgBsz91Z0ZIbSU8p5tLzBoLVFVYB8mF4Wqcy
 fleet_sha=7ad44cc4a09dbac5ebf6be2117bec97fd15169d589d10031a99b3fb5378c0043
 fleet_hash=fleet_client-0.2.0-MTYeV3GKAABhdPvE9VdkAohSX0kdwcs0ObbeW34OMXcm
 [[ "$(sha256sum "$walker_archive" | cut -d' ' -f1)" == "$walker_sha" ]] || {
