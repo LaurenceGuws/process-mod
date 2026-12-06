@@ -133,3 +133,11 @@ release graph and consumers is required before publishing or installing it.
 `tools/qualification/consumer` now checks the JobId API shape, but a standalone
 archive proof still requires those newly selected immutable dependency inputs.
 The source gates and matched HTTP proof are not a self-contained release proof.
+
+## Application callers
+
+The ordinary command and shell operations retain their 256 KiB per-stream limit.
+Application callers that own a bounded binary protocol can use `process.runBounded`
+with independent positive stdout and stderr retention budgets, capped at 8 MiB
+plus 8 KiB per stream. Oversized output remains explicitly truncated, and the
+existing input, argv, deadline, and child cleanup contracts are unchanged.

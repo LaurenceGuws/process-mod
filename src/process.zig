@@ -19,6 +19,8 @@ const Io = std.Io;
 pub const max_stdin_bytes: usize = 128 * 1024;
 /// Maximum stdout or stderr bytes retained from one short child invocation.
 pub const max_stream_bytes: usize = 256 * 1024;
+/// Maximum retained bytes per stream for explicitly bounded application callers.
+pub const max_application_stream_bytes: usize = 8 * 1024 * 1024 + 8 * 1024;
 /// Maximum argv entries admitted to one exact short child invocation.
 pub const max_arguments: usize = 256;
 /// Maximum combined argv bytes admitted to one local child invocation.
@@ -91,7 +93,7 @@ pub fn runObserved(
     environ_map: ?*const std.process.Environ.Map,
     observer: Observer,
 ) Error!Result {
-    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, .{}, observer);
+    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, .{}, .{}, observer);
 }
 
 /// Internal command wrapper budget. Payload admission must happen before adding wrapper arguments.
@@ -108,7 +110,28 @@ pub fn runWithBudget(
     environ_map: ?*const std.process.Environ.Map,
     budget: CommandBudget,
 ) Error!Result {
-    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, budget, null);
+    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, budget, .{}, null);
+}
+
+/// Independent finite retained-output bounds; existing command callers keep their default.
+pub const OutputBudget = struct {
+    stdout: usize = max_stream_bytes,
+    stderr: usize = max_stream_bytes,
+};
+
+/// Runs an application-owned exact child with explicit, independently bounded retained streams.
+/// This does not change the public command or shell tool limits.
+pub fn runBounded(
+    allocator: Allocator,
+    io: Io,
+    argv: []const []const u8,
+    cwd: []const u8,
+    stdin: ?[]const u8,
+    timeout: Io.Duration,
+    environ_map: ?*const std.process.Environ.Map,
+    output: OutputBudget,
+) Error!Result {
+    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, .{}, output, null);
 }
 
 fn runWithBudgetObserved(
@@ -120,10 +143,13 @@ fn runWithBudgetObserved(
     timeout: Io.Duration,
     environ_map: ?*const std.process.Environ.Map,
     budget: CommandBudget,
+    output: OutputBudget,
     observer: ?Observer,
 ) Error!Result {
     if (comptime builtin.os.tag != .linux) return error.UnsupportedPlatform;
     if (argv.len == 0 or argv.len > budget.arguments or cwd.len == 0) return error.InvalidInvocation;
+    if (output.stdout == 0 or output.stderr == 0 or output.stdout > max_application_stream_bytes or
+        output.stderr > max_application_stream_bytes) return error.InvalidInvocation;
     var argv_bytes: usize = 0;
     for (argv) |argument| {
         if (argument.len == 0) return error.InvalidInvocation;
@@ -167,9 +193,15 @@ fn runWithBudgetObserved(
     defer reader.deinit();
     const stdout = reader.reader(0);
     const stderr = reader.reader(1);
-    var stdout_retained = Io.Writer.Allocating.initCapacity(allocator, max_stream_bytes) catch return error.OutOfMemory;
+    var stdout_retained = Io.Writer.Allocating.initCapacity(
+        allocator,
+        @min(max_stream_bytes, output.stdout),
+    ) catch return error.OutOfMemory;
     defer stdout_retained.deinit();
-    var stderr_retained = Io.Writer.Allocating.initCapacity(allocator, max_stream_bytes) catch return error.OutOfMemory;
+    var stderr_retained = Io.Writer.Allocating.initCapacity(
+        allocator,
+        @min(max_stream_bytes, output.stderr),
+    ) catch return error.OutOfMemory;
     defer stderr_retained.deinit();
     var timed_out = false;
     var truncated = false;
@@ -178,8 +210,8 @@ fn runWithBudgetObserved(
     while (true) {
         reader.fill(64, .{ .deadline = drain_deadline orelse deadline }) catch |failure| switch (failure) {
             error.EndOfStream => {
-                try retainBounded(&stdout_retained, stdout, &truncated, observer, .stdout);
-                try retainBounded(&stderr_retained, stderr, &truncated, observer, .stderr);
+                try retainBounded(&stdout_retained, stdout, output.stdout, &truncated, observer, .stdout);
+                try retainBounded(&stderr_retained, stderr, output.stderr, &truncated, observer, .stderr);
                 break;
             },
             error.Timeout => {
@@ -194,8 +226,8 @@ fn runWithBudgetObserved(
             },
             else => return error.StreamFailed,
         };
-        try retainBounded(&stdout_retained, stdout, &truncated, observer, .stdout);
-        try retainBounded(&stderr_retained, stderr, &truncated, observer, .stderr);
+        try retainBounded(&stdout_retained, stdout, output.stdout, &truncated, observer, .stdout);
+        try retainBounded(&stderr_retained, stderr, output.stderr, &truncated, observer, .stderr);
         if (!timed_out and deadline.untilNow(io).raw.nanoseconds >= 0) {
             timed_out = true;
             drain_deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(1), .clock = .awake });
@@ -253,9 +285,16 @@ fn writeInput(io: Io, file: Io.File, bytes: []const u8) Io.File.Writer.Error!voi
     try file.writeStreamingAll(io, bytes);
 }
 
-fn retainBounded(output: *Io.Writer.Allocating, input: *Io.Reader, truncated: *bool, observer: ?Observer, stream: Stream) Error!void {
+fn retainBounded(
+    output: *Io.Writer.Allocating,
+    input: *Io.Reader,
+    limit: usize,
+    truncated: *bool,
+    observer: ?Observer,
+    stream: Stream,
+) Error!void {
     const bytes = input.buffered();
-    const remaining = max_stream_bytes - output.writer.buffered().len;
+    const remaining = limit - output.writer.buffered().len;
     const retained = @min(bytes.len, remaining);
     output.writer.writeAll(bytes[0..retained]) catch return error.OutOfMemory;
     if (observer) |sink| if (retained != 0) sink.output(sink.context, stream, bytes[0..retained]);
@@ -467,4 +506,61 @@ test "optional observer reports both streams without changing bounded result" {
     try std.testing.expectEqualStrings(result.stderr, seen.stderr.items);
     try std.testing.expect(!result.truncated);
     try std.testing.expectEqual(@as(u8, 0), result.term.?.exited);
+}
+
+test "application output budget retains an entire large frame and bounds stderr independently" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var result = try runBounded(
+        a,
+        std.testing.io,
+        &.{ "/bin/sh", "-c", "head -c 1048576 /dev/zero; printf warning >&2" },
+        "/",
+        null,
+        .fromSeconds(3),
+        null,
+        .{ .stdout = 1024 * 1024, .stderr = 4 },
+    );
+    defer result.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1024 * 1024), result.stdout.len);
+    try std.testing.expectEqualStrings("warn", result.stderr);
+    try std.testing.expectEqual(@as(u8, 0), result.term.?.exited);
+    try std.testing.expect(result.truncated);
+    try std.testing.expect(!result.timed_out);
+}
+
+test "application frame at the exact bound is not truncated" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var result = try runBounded(
+        a,
+        std.testing.io,
+        &.{ "/bin/sh", "-c", "head -c 8396800 /dev/zero" },
+        "/",
+        null,
+        .fromSeconds(5),
+        null,
+        .{ .stdout = max_application_stream_bytes, .stderr = 1024 },
+    );
+    defer result.deinit(a);
+    try std.testing.expectEqual(max_application_stream_bytes, result.stdout.len);
+    try std.testing.expectEqual(@as(u8, 0), result.term.?.exited);
+    try std.testing.expect(!result.truncated);
+    try std.testing.expect(!result.timed_out);
+}
+
+test "invalid application output budgets fail before launching a child" {
+    const a = std.testing.allocator;
+    for ([_]OutputBudget{
+        .{ .stdout = 0 },
+        .{ .stderr = 0 },
+        .{ .stdout = max_application_stream_bytes + 1 },
+        .{ .stderr = max_application_stream_bytes + 1 },
+    }) |budget| {
+        if (builtin.os.tag != .linux) return error.SkipZigTest;
+        try std.testing.expectError(
+            error.InvalidInvocation,
+            runBounded(a, std.testing.io, &.{"not-launched"}, "/", null, .fromSeconds(1), null, budget),
+        );
+    }
 }
