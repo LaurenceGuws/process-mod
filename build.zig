@@ -1,39 +1,32 @@
-//! Builds and tests the reusable workstation-tools Zig module.
-
+//! Build a single bounded process module and its local tests.
 const std = @import("std");
 
-/// Exposes the workstation_tools module and runs its source-local tests.
+/// Export the process module without transport or workload dependencies.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const self_hosted = target.result.cpu.arch == .x86_64;
-    const walker = b.dependency("walker", .{ .target = target, .optimize = optimize }).module("walker");
-    const fleet_client = b.dependency("fleet_client", .{ .target = target, .optimize = optimize }).module("fleet_client");
-    const module = b.addModule("workstation_tools", .{
-        .root_source_file = b.path("src/root.zig"),
+    // zig-audit: acknowledge discard
+    // reason: The module is consumed by downstream packages.
+    _ = b.addModule("process", .{
+        .root_source_file = b.path("src/process.zig"),
         .target = target,
         .optimize = optimize,
     });
-    module.addImport("walker", walker);
-    module.addImport("fleet_client", fleet_client);
-    const tests_module = b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    tests_module.addImport("walker", walker);
-    tests_module.addImport("fleet_client", fleet_client);
     const tests = b.addTest(.{
-        .root_module = tests_module,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/process.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
         .use_llvm = !self_hosted,
         .use_lld = !self_hosted,
     });
-    b.step("check-compile", "Compile workstation tool tests without the host source audit").dependOn(&tests.step);
-    const audit_run = b.addSystemCommand(&.{ "bash", "tools/audit_source.sh" });
-    audit_run.setCwd(b.path("."));
-    const check = b.step("check", "Compile and audit workstation tools and tests");
+    b.step("check-compile", "Compile process tests").dependOn(&tests.step);
+    const audit = b.addSystemCommand(&.{ "bash", "tools/audit_source.sh" });
+    audit.setCwd(b.path("."));
+    const check = b.step("check", "Compile and audit process source");
     check.dependOn(&tests.step);
-    check.dependOn(&audit_run.step);
-    const test_step = b.step("test", "Run workstation tool tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    check.dependOn(&audit.step);
+    b.step("test", "Run bounded process tests").dependOn(&b.addRunArtifact(tests).step);
 }

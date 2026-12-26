@@ -1,11 +1,9 @@
-//! Exercise the exported module shape without starting a process or Fleet job.
+//! Compile the public process contract without spawning any child.
 const std = @import("std");
-const workstation = @import("workstation_tools");
+const process = @import("process");
 
-/// Confirm public API types are importable from a stand-alone package.
+/// Verify the result and independent budget types are importable.
 pub fn main() void {
-    std.debug.assert(@sizeOf(workstation.Tool) > 0);
-    std.debug.assert(@sizeOf(workstation.Context) > 0);
-    std.debug.assert(@sizeOf(workstation.durable.JobId) == 32);
-    std.debug.assert(@sizeOf(workstation.process.Result) > 0);
+    std.debug.assert(@sizeOf(process.Result) > 0);
+    std.debug.assert(@sizeOf(process.OutputBudget) > 0);
 }

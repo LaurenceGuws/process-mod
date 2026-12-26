@@ -1,9 +1,11 @@
-# Workstation Tools source contract
+# Bounded process source contract
 
-This repository owns the small reusable Zig workstation execution package shared by agent applications and transports.
-Keep the package transport-neutral and application-neutral. Consumers own agent/session identity, provenance logging,
-authentication, network transport, and presentation.
+This module owns local bounded subprocess I/O and exact child lifetime only.
+Callers own their invocation, application policy, authorization and result use.
+Keep the interface narrow. Do not add a workload manager, transport, tool
+catalogue, environment policy or application-specific identifiers.
 
-Use the exact Zig version in `.zigversion` and `build.zig.zon`. Keep execution bounded, cleanup explicit, public error sets
-closed, and durable job state finite and inspectable. A host-specific behavior must enter through an explicit host policy
-rather than a hidden dependency on one consumer.
+Preserve existing input/output caps, separate stream budgets, timeout through
+reaping, and group cleanup. Use the pinned Zig version and standard library.
+Run `zig fmt --check build.zig src`, `zig build check test` and the standalone
+source package consumer check before publishing.

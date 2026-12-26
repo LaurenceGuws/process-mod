@@ -1,4 +1,4 @@
-//! Compile a separate application importing only a published Workstation Tools package.
+//! Compile a separate application importing only a published process package.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
@@ -8,7 +8,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    module.addImport("workstation_tools", dep.module("workstation_tools"));
-    const executable = b.addExecutable(.{ .name = "external-workstation-tools", .root_module = module });
+    module.addImport("process", dep.module("process"));
+    const executable = b.addExecutable(.{ .name = "external-process", .root_module = module });
     b.step("check", "Compile an external consumer without sibling repositories").dependOn(&executable.step);
 }

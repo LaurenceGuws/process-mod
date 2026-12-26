@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Prove an external app imports a package without Fleet/Walker source siblings.
+# Prove an external app imports the process package without sibling sources.
 set -euo pipefail
 
 if [[ $# -ne 2 || "$1" != /* || "$2" != /* ]]; then
-    echo 'usage: tools/test-bundle.sh ABS_WORKSTATION_ARCHIVE ABS_NEW_EVIDENCE_DIR' >&2
+    echo 'usage: tools/test-bundle.sh ABS_PROCESS_ARCHIVE ABS_NEW_EVIDENCE_DIR' >&2
     exit 2
 fi
 archive=$1

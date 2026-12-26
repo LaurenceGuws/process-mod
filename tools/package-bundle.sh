@@ -1,100 +1,30 @@
 #!/usr/bin/env bash
-# Assemble a standalone Zig package from pinned, independently produced inputs.
+# Assemble a standalone source package from one clean commit.
 set -euo pipefail
-
-if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo 'usage: tools/package-bundle.sh ABS_OUTPUT_DIR ABS_WALKER_ARCHIVE ABS_FLEET_CLIENT_ARCHIVE [--qualification]' >&2
+if [[ $# != 1 || "$1" != /* || ! -d "$1" ]]; then
+    echo 'usage: tools/package-bundle.sh ABS_OUTPUT_DIR' >&2
     exit 2
 fi
-for argument in "$1" "$2" "$3"; do
-    [[ "$argument" == /* ]] || { echo 'all paths must be absolute' >&2; exit 2; }
-done
-if [[ $# -eq 4 && "$4" != '--qualification' ]]; then
-    echo 'unknown packaging option' >&2
-    exit 2
-fi
-
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 out=$1
-walker_archive=$2
-fleet_archive=$3
-[[ -d "$out" && -f "$walker_archive" && -f "$fleet_archive" ]] || {
-    echo 'output directory and both dependency archives must exist' >&2
-    exit 2
-}
-
-# These are source-owned pins, not names guessed from the current sibling checkout.
-walker_sha=402ff2b2ae3bcbb9dde82aa56b137309dbe44101767718737e2b2181f5e97248
-walker_hash=walker-0.3.1-XRiEnKwsAgBsz91Z0ZIbSU8p5tLzBoLVFVYB8mF4Wqcy
-fleet_sha=12193d2ab1447f94e6c3f70405ada281a9ee4f040de76b3eb5d6c843bfef69bb
-fleet_hash=fleet_client-0.3.0-MTYeVxCQAACilvv8uk8NZqi7zpTOLjWP1TKnvEgHYEiK
-[[ "$(sha256sum "$walker_archive" | cut -d' ' -f1)" == "$walker_sha" ]] || {
-    echo 'Walker archive does not match source pin' >&2; exit 2;
-}
-[[ "$(sha256sum "$fleet_archive" | cut -d' ' -f1)" == "$fleet_sha" ]] || {
-    echo 'Fleet client archive does not match source pin' >&2; exit 2;
-}
-[[ "$(zig fetch "$walker_archive")" == "$walker_hash" ]] || {
-    echo 'Walker Zig package hash mismatch' >&2; exit 2;
-}
-[[ "$(zig fetch "$fleet_archive")" == "$fleet_hash" ]] || {
-    echo 'Fleet client Zig package hash mismatch' >&2; exit 2;
-}
-
+[[ -z "$(git -C "$repo" status --porcelain)" ]] || { echo 'source is unclean' >&2; exit 2; }
 version=$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' "$repo/build.zig.zon")
-[[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo 'invalid package version' >&2; exit 2; }
-source_state=clean
-if [[ -n "$(git -C "$repo" status --porcelain -- build.zig build.zig.zon src tools README.md AGENTS.md LICENSE)" ]]; then
-    source_state=dirty-qualification
-    [[ "${4:-}" == '--qualification' ]] || {
-        echo 'source is unclean; use --qualification for private evidence' >&2; exit 2;
-    }
-fi
+[[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || exit 2
 archive="$out/workstation_tools-$version.tar.gz"
-[[ ! -e "$archive" && ! -L "$archive" ]] || {
-    echo 'refusing to replace an existing package' >&2; exit 2;
-}
-
-stage=$(mktemp -d "$out/.workstation_tools-$version.XXXXXXXX")
-temp=$(mktemp "$out/.workstation_tools-$version.XXXXXXXX.tar.gz")
+[[ ! -e "$archive" && ! -L "$archive" ]] || { echo 'archive exists' >&2; exit 2; }
+stage=$(mktemp -d "$out/.process-source.XXXXXXXX")
+temp=$(mktemp "$out/.process-source.XXXXXXXX.tar.gz")
 cleanup() { rm -rf -- "$stage"; rm -f -- "$temp"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-
-cp -a "$repo/build.zig" "$repo/build.zig.zon" "$repo/.zigversion" \
-    "$repo/.zig-audit.json" "$repo/AGENTS.md" "$repo/LICENSE" "$repo/README.md" "$repo/src" "$repo/tools" "$stage/"
-mkdir -p "$stage/deps/walker" "$stage/deps/fleet_client"
-tar -xzf "$walker_archive" -C "$stage/deps/walker"
-tar -xzf "$fleet_archive" -C "$stage/deps/fleet_client"
-if [[ -n "$(find "$stage" -type l -print -quit)" ]]; then
-    echo 'package contains a symbolic link; refusing an external path dependency' >&2
-    exit 2
-fi
-
-# Only the assembled package uses enclosed paths. The canonical source tree
-# continues to use sibling checkouts while developing each independent module.
-sed -i \
-    -e 's@\.path = "../walker"@.path = "deps/walker"@' \
-    -e 's@\.path = "../fleet"@.path = "deps/fleet_client"@' \
-    -e 's@"tools",@"tools", "deps",@' \
-    "$stage/build.zig.zon"
-if rg -q '\.path = "\.\./' "$stage/build.zig.zon" || ! rg -q '"deps"' "$stage/build.zig.zon"; then
-    echo 'packaged manifest still has workspace paths or lacks bundled dependencies' >&2
-    exit 2
-fi
+git -C "$repo" archive --format=tar HEAD -- build.zig build.zig.zon .zigversion .zig-audit.json AGENTS.md LICENSE README.md src tools | tar -xf - -C "$stage"
+[[ -z "$(find "$stage" -type l -print -quit)" ]] || exit 2
 find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod 0644 {} +
-tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 \
-    --numeric-owner --format=ustar -cf - . | gzip -n -9 > "$temp"
+tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --format=ustar -cf - . | gzip -n -9 > "$temp"
 tar -tzf "$temp" >/dev/null
 package_hash=$(zig fetch "$temp")
-ln -- "$temp" "$archive" || { echo 'package already published; refusing replacement' >&2; exit 2; }
-
-printf 'package=workstation_tools-%s\n' "$version"
-printf 'source_commit=%s\n' "$(git -C "$repo" rev-parse HEAD)"
-printf 'source_state=%s\n' "$source_state"
-printf 'walker_sha256=%s\n' "$walker_sha"
-printf 'fleet_client_sha256=%s\n' "$fleet_sha"
-printf 'archive=%s\n' "$archive"
+ln -- "$temp" "$archive"
+printf 'package=workstation_tools-%s\nsource_commit=%s\narchive=%s\n' "$version" "$(git -C "$repo" rev-parse HEAD)" "$archive"
 sha256sum "$archive"
 printf 'zig_hash=%s\n' "$package_hash"

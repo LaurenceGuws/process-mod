@@ -1,21 +1,16 @@
 //! Owns bounded local short-process execution and process-group cleanup.
 //!
-//! Short commands borrow their invocation and return owned bounded streams.
-//! Walker owns durable-job lifetime; model/tool naming lives above this module.
+//! Commands borrow their invocation and return owned bounded streams.
+//! No persistent workloads, transport, model or application policy lives here.
 
 const builtin = @import("builtin");
 const std = @import("std");
-const walker = @import("walker");
+const linux = std.os.linux;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-/// Maximum stdin bytes admitted to one short or durable child invocation.
-///
-/// The Go short-command lane historically admitted 128 KiB while durable jobs used 32 KiB. The Zig rewrite initially
-/// unified both on the smaller value. Since stdin now progresses concurrently with stdout/stderr under the same absolute
-/// deadline, restore the useful 128 KiB text-input capacity without changing the independent 256 KiB encoded MCP request
-/// envelope or the 32 KiB argv bound.
+/// Maximum input bytes admitted to one child invocation.
 pub const max_stdin_bytes: usize = 128 * 1024;
 /// Maximum stdout or stderr bytes retained from one short child invocation.
 pub const max_stream_bytes: usize = 256 * 1024;
@@ -54,73 +49,14 @@ pub const Result = struct {
     }
 };
 
-/// Optional, synchronous observation of a bounded process's output. The
-/// callback borrows bytes only during this call. It must not block process
-/// draining or retain the slice. No application/session concepts live here.
-pub const Stream = enum { stdout, stderr };
-/// Caller-owned callback state; context must remain alive and correctly typed until runObserved returns.
-pub const Observer = struct {
-    // zig-audit: acknowledge anyopaque
-    // reason: The non-generic public observer borrows caller-owned state; matching callback and context type are the caller contract.
-    context: *anyopaque,
-    // zig-audit: acknowledge anyopaque
-    // reason: The callback receives exactly the opaque context supplied with this observer; a mismatched function is unsafe.
-    output: *const fn (context: *anyopaque, stream: Stream, bytes: []const u8) void,
-};
-
-/// Runs one local process group to completion with one absolute timeout and bounded retained streams.
-pub fn run(
-    allocator: Allocator,
-    io: Io,
-    argv: []const []const u8,
-    cwd: []const u8,
-    stdin: ?[]const u8,
-    timeout: Io.Duration,
-    environ_map: ?*const std.process.Environ.Map,
-) Error!Result {
-    return runWithBudget(allocator, io, argv, cwd, stdin, timeout, environ_map, .{});
-}
-
-/// Like run, but reports output as it is drained. Existing callers retain
-/// their exact run() contract and never need an observer.
-pub fn runObserved(
-    allocator: Allocator,
-    io: Io,
-    argv: []const []const u8,
-    cwd: []const u8,
-    stdin: ?[]const u8,
-    timeout: Io.Duration,
-    environ_map: ?*const std.process.Environ.Map,
-    observer: Observer,
-) Error!Result {
-    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, .{}, .{}, observer);
-}
-
-/// Internal command wrapper budget. Payload admission must happen before adding wrapper arguments.
-pub const CommandBudget = struct { arguments: usize = max_arguments, bytes: usize = max_argv_bytes };
-
-/// Executes an already validated command with bounded wrapper overhead, not a wider public tool contract.
-pub fn runWithBudget(
-    allocator: Allocator,
-    io: Io,
-    argv: []const []const u8,
-    cwd: []const u8,
-    stdin: ?[]const u8,
-    timeout: Io.Duration,
-    environ_map: ?*const std.process.Environ.Map,
-    budget: CommandBudget,
-) Error!Result {
-    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, budget, .{}, null);
-}
-
-/// Independent finite retained-output bounds; existing command callers keep their default.
+/// Independent finite retained-output bounds.
 pub const OutputBudget = struct {
     stdout: usize = max_stream_bytes,
     stderr: usize = max_stream_bytes,
 };
 
 /// Runs an application-owned exact child with explicit, independently bounded retained streams.
-/// This does not change the public command or shell tool limits.
+/// The caller owns the returned output bytes.
 pub fn runBounded(
     allocator: Allocator,
     io: Io,
@@ -131,34 +67,19 @@ pub fn runBounded(
     environ_map: ?*const std.process.Environ.Map,
     output: OutputBudget,
 ) Error!Result {
-    return runWithBudgetObserved(allocator, io, argv, cwd, stdin, timeout, environ_map, .{}, output, null);
-}
-
-fn runWithBudgetObserved(
-    allocator: Allocator,
-    io: Io,
-    argv: []const []const u8,
-    cwd: []const u8,
-    stdin: ?[]const u8,
-    timeout: Io.Duration,
-    environ_map: ?*const std.process.Environ.Map,
-    budget: CommandBudget,
-    output: OutputBudget,
-    observer: ?Observer,
-) Error!Result {
     if (comptime builtin.os.tag != .linux) return error.UnsupportedPlatform;
-    if (argv.len == 0 or argv.len > budget.arguments or cwd.len == 0) return error.InvalidInvocation;
+    if (argv.len == 0 or argv.len > max_arguments or cwd.len == 0) return error.InvalidInvocation;
     if (output.stdout == 0 or output.stderr == 0 or output.stdout > max_application_stream_bytes or
         output.stderr > max_application_stream_bytes) return error.InvalidInvocation;
     var argv_bytes: usize = 0;
     for (argv) |argument| {
         if (argument.len == 0) return error.InvalidInvocation;
         argv_bytes = std.math.add(usize, argv_bytes, argument.len) catch return error.InvalidInvocation;
-        if (argv_bytes > budget.bytes) return error.InvalidInvocation;
+        if (argv_bytes > max_argv_bytes) return error.InvalidInvocation;
     }
     if (stdin) |bytes| if (bytes.len > max_stdin_bytes) return error.InvalidInvocation;
 
-    var child = walker.Child.spawn(io, .{
+    var child = Child.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
         .stdin = if (stdin == null) .ignore else .pipe,
@@ -168,7 +89,7 @@ fn runWithBudgetObserved(
         .environ_map = environ_map,
     }) catch return error.SpawnFailed;
     defer if (child.handle != null) terminateGroup(&child, io);
-    const spawned = &child.process.?;
+    const spawned = &child.process;
     std.debug.assert(spawned.stdout != null);
     std.debug.assert(spawned.stderr != null);
 
@@ -210,8 +131,8 @@ fn runWithBudgetObserved(
     while (true) {
         reader.fill(64, .{ .deadline = drain_deadline orelse deadline }) catch |failure| switch (failure) {
             error.EndOfStream => {
-                try retainBounded(&stdout_retained, stdout, output.stdout, &truncated, observer, .stdout);
-                try retainBounded(&stderr_retained, stderr, output.stderr, &truncated, observer, .stderr);
+                try retainBounded(&stdout_retained, stdout, output.stdout, &truncated);
+                try retainBounded(&stderr_retained, stderr, output.stderr, &truncated);
                 break;
             },
             error.Timeout => {
@@ -226,8 +147,8 @@ fn runWithBudgetObserved(
             },
             else => return error.StreamFailed,
         };
-        try retainBounded(&stdout_retained, stdout, output.stdout, &truncated, observer, .stdout);
-        try retainBounded(&stderr_retained, stderr, output.stderr, &truncated, observer, .stderr);
+        try retainBounded(&stdout_retained, stdout, output.stdout, &truncated);
+        try retainBounded(&stderr_retained, stderr, output.stderr, &truncated);
         if (!timed_out and deadline.untilNow(io).raw.nanoseconds >= 0) {
             timed_out = true;
             drain_deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = .fromSeconds(1), .clock = .awake });
@@ -258,7 +179,34 @@ fn runWithBudgetObserved(
     };
 }
 
-fn waitBounded(child: *walker.Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
+// Direct-child identity only. This is the existing std spawn + pidfd branch,
+// without the unrelated cgroup admission machinery.
+const Child = struct {
+    pid: i32,
+    handle: ?linux.fd_t,
+    process: std.process.Child,
+
+    fn spawn(io: Io, options: std.process.SpawnOptions) !Child {
+        var process = try std.process.spawn(io, options);
+        errdefer process.kill(io);
+        const pid: i32 = @intCast(process.id orelse return error.MissingChild);
+        const raw = linux.pidfd_open(pid, 0);
+        if (linux.errno(raw) != .SUCCESS) return error.PidfdUnavailable;
+        return .{ .pid = pid, .handle = @intCast(raw), .process = process };
+    }
+
+    fn wait(self: *Child, io: Io) !std.process.Child.Term {
+        const fd = self.handle orelse return error.ChildAlreadyReaped;
+        const term = try self.process.wait(io);
+        // zig-audit: acknowledge discard
+        // reason: Never retry close on a potentially reused Linux descriptor.
+        _ = linux.close(fd);
+        self.handle = null;
+        return term;
+    }
+};
+
+fn waitBounded(child: *Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
     // The pidfd becomes readable on exit without consuming the wait status.
     // One caller then reaps exactly once; no competing timeout waiter exists.
     while (true) {
@@ -273,7 +221,10 @@ fn waitBounded(child: *walker.Child, io: Io, deadline: Io.Clock.Timestamp) Error
             .fd = child.handle orelse return error.WaitFailed,
             .events = std.os.linux.POLL.IN,
         }};
-        walker.host.poll(&fds, step_ms) catch return error.WaitFailed;
+        switch (linux.errno(linux.poll(&fds, fds.len, step_ms))) {
+            .SUCCESS, .INTR => {},
+            else => return error.WaitFailed,
+        }
         if ((fds[0].revents & std.os.linux.POLL.NVAL) != 0) return error.WaitFailed;
         if ((fds[0].revents & std.os.linux.POLL.IN) != 0)
             return child.wait(io) catch error.WaitFailed;
@@ -290,14 +241,11 @@ fn retainBounded(
     input: *Io.Reader,
     limit: usize,
     truncated: *bool,
-    observer: ?Observer,
-    stream: Stream,
 ) Error!void {
     const bytes = input.buffered();
     const remaining = limit - output.writer.buffered().len;
     const retained = @min(bytes.len, remaining);
     output.writer.writeAll(bytes[0..retained]) catch return error.OutOfMemory;
-    if (observer) |sink| if (retained != 0) sink.output(sink.context, stream, bytes[0..retained]);
     if (retained != bytes.len) truncated.* = true;
     input.tossBuffered();
 }
@@ -307,7 +255,7 @@ fn signalGroup(pid: std.posix.pid_t, signal: std.posix.SIG) std.posix.KillError!
     return std.posix.kill(-pid, signal);
 }
 
-fn terminateGroup(child: *walker.Child, io: Io) void {
+fn terminateGroup(child: *Child, io: Io) void {
     if (child.handle == null) return;
     const pid: std.posix.pid_t = @intCast(child.pid);
     // An absent group has already exited. Other signal failures could leave descendants alive;
@@ -324,7 +272,7 @@ fn terminateGroup(child: *walker.Child, io: Io) void {
 
 test "bounded process keeps stdout and stderr separate" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    var result = try run(
+    var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
         &.{ "sh", "-c", "printf out; printf err >&2" },
@@ -332,6 +280,7 @@ test "bounded process keeps stdout and stderr separate" {
         null,
         .fromSeconds(2),
         null,
+        .{},
     );
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("out", result.stdout);
@@ -341,9 +290,32 @@ test "bounded process keeps stdout and stderr separate" {
     try std.testing.expect(!result.truncated);
 }
 
+test "full admitted stdin progresses while stdout drains" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const input = try a.alloc(u8, max_stdin_bytes);
+    defer a.free(input);
+    @memset(input, 'x');
+    var result = try runBounded(
+        a,
+        std.testing.io,
+        &.{"/usr/bin/cat"},
+        "/",
+        input,
+        .fromSeconds(3),
+        null,
+        .{},
+    );
+    defer result.deinit(a);
+    try std.testing.expect(!result.timed_out and !result.truncated);
+    try std.testing.expectEqualStrings(input, result.stdout);
+    try std.testing.expectEqual(@as(usize, 0), result.stderr.len);
+    try std.testing.expect(result.term != null and result.term.?.success());
+}
+
 test "excess process output is retained to the exact bound" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    var result = try run(
+    var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
         &.{ "sh", "-c", "yes o | head -c 262145; yes e | head -c 262146 >&2" },
@@ -351,6 +323,7 @@ test "excess process output is retained to the exact bound" {
         null,
         .fromSeconds(2),
         null,
+        .{},
     );
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqual(max_stream_bytes, result.stdout.len);
@@ -368,7 +341,7 @@ test "timeout terminates descendants in the child process group" {
     defer temporary.cleanup();
     const root = try temporary.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
-    var result = try run(
+    var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
         &.{ "sh", "-c", "yes x & echo $! > child.pid; wait" },
@@ -376,6 +349,7 @@ test "timeout terminates descendants in the child process group" {
         null,
         .fromMilliseconds(100),
         null,
+        .{},
     );
     defer result.deinit(std.testing.allocator);
     try std.testing.expect(result.timed_out);
@@ -406,7 +380,7 @@ test "timeout terminates descendants in the child process group" {
 test "timeout includes stdin rejected before the child exits" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var input: [max_stdin_bytes]u8 = @splat('x');
-    var result = try run(
+    var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
         &.{ "sh", "-c", "exec 0<&-; sleep 2" },
@@ -414,6 +388,7 @@ test "timeout includes stdin rejected before the child exits" {
         &input,
         .fromMilliseconds(100),
         null,
+        .{},
     );
     defer result.deinit(std.testing.allocator);
     try std.testing.expect(result.timed_out);
@@ -425,7 +400,7 @@ test "stdin above the admitted bound is rejected before spawn" {
     var input: [max_stdin_bytes + 1]u8 = @splat('x');
     try std.testing.expectError(
         error.InvalidInvocation,
-        run(
+        runBounded(
             std.testing.allocator,
             std.testing.io,
             &.{"true"},
@@ -433,13 +408,14 @@ test "stdin above the admitted bound is rejected before spawn" {
             &input,
             .fromSeconds(1),
             null,
+            .{},
         ),
     );
 }
 
 test "deadline survives a child closing both output streams" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    var result = try run(
+    var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
         &.{ "/bin/sh", "-c", "exec 1>&- 2>&-; sleep 20" },
@@ -447,6 +423,7 @@ test "deadline survives a child closing both output streams" {
         null,
         .fromMilliseconds(100),
         null,
+        .{},
     );
     defer result.deinit(std.testing.allocator);
     try std.testing.expect(result.timed_out);
@@ -456,56 +433,8 @@ test "unsupported platforms reject process execution explicitly" {
     if (builtin.os.tag == .linux) return error.SkipZigTest;
     try std.testing.expectError(
         error.UnsupportedPlatform,
-        run(std.testing.allocator, std.testing.io, &.{"not-launched"}, ".", null, .fromSeconds(1), null),
+        runBounded(std.testing.allocator, std.testing.io, &.{"not-launched"}, ".", null, .fromSeconds(1), null, .{}),
     );
-}
-
-test "optional observer reports both streams without changing bounded result" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const Capture = struct {
-        stdout: std.ArrayList(u8) = .empty,
-        stderr: std.ArrayList(u8) = .empty,
-        allocator: Allocator,
-        failed: bool = false,
-        // zig-audit: acknowledge anyopaque
-        // reason: Test callback implements Observer.output and receives only the Capture pointer supplied by this same test.
-        fn observe(ctx: *anyopaque, stream: Stream, bytes: []const u8) void {
-            // zig-audit: acknowledge ptr_cast
-            // reason: Observer.context is &seen of exactly this Capture type; a mismatch corrupts memory.
-            // zig-audit: acknowledge align_cast
-            // reason: Capture is stack-aligned for its type; synchronous observation ends before its lifetime.
-            const self: *@This() = @ptrCast(@alignCast(ctx));
-            const target = switch (stream) {
-                .stdout => &self.stdout,
-                .stderr => &self.stderr,
-            };
-            target.appendSlice(self.allocator, bytes) catch {
-                self.failed = true;
-            };
-        }
-    };
-    const allocator = std.testing.allocator;
-    var seen = Capture{ .allocator = allocator };
-    defer seen.stdout.deinit(allocator);
-    defer seen.stderr.deinit(allocator);
-    var result = try runObserved(
-        allocator,
-        std.testing.io,
-        &.{ "/bin/sh", "-c", "printf 'begin\\n'; sleep 0.1; printf 'end\\n'; printf 'warning\\n' >&2" },
-        "/",
-        null,
-        .fromSeconds(3),
-        null,
-        .{ .context = &seen, .output = Capture.observe },
-    );
-    defer result.deinit(allocator);
-    try std.testing.expect(!seen.failed);
-    try std.testing.expectEqualStrings("begin\nend\n", seen.stdout.items);
-    try std.testing.expectEqualStrings("warning\n", seen.stderr.items);
-    try std.testing.expectEqualStrings(result.stdout, seen.stdout.items);
-    try std.testing.expectEqualStrings(result.stderr, seen.stderr.items);
-    try std.testing.expect(!result.truncated);
-    try std.testing.expectEqual(@as(u8, 0), result.term.?.exited);
 }
 
 test "application output budget retains an entire large frame and bounds stderr independently" {
