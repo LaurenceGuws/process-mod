@@ -22,8 +22,8 @@ zig build test
 For a standalone source package from the clean selected commit:
 
 ```sh
-tools/package-bundle.sh ABS_NEW_OUTPUT_DIR
-tools/test-bundle.sh ABS_ARCHIVE ABS_NEW_EVIDENCE_DIR
+bash tools/package-bundle.sh ABS_NEW_OUTPUT_DIR
+bash tools/test-bundle.sh ABS_ARCHIVE ABS_NEW_EVIDENCE_DIR
 ```
 
 The package has no external Zig dependencies. The existing repository and
