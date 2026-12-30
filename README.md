@@ -6,13 +6,17 @@ owned stdout/stderr buffers and the observed completion outcome. The caller
 owns policy and must release the result. No persistent workloads or tool
 schemas live here.
 
-The module uses Zig standard-library spawning and I/O, with a private pidfd
+The module uses Zig standard-library spawning and I/O, with an exact child pidfd
 and a whole-process-group timeout cleanup path. One absolute deadline covers
 both the streams and the final wait. A timed-out operation does not report a
 successful exit; output truncation is explicit. The caller specifies an
 independently bounded stdout and stderr budget.
 
-Public module name: `process`. Public operation: `runBounded`.
+Public module name: `process`. Use `runBounded` for bounded synchronous I/O
+or `Child` for exact direct-child ownership. `Child.AtomicInvocation` prepares
+an explicit execve invocation before the caller validates its own cgroup
+descriptor. Atomic admission borrows that descriptor; the module owns no
+cgroup creation, resource policy, descendant management or scheduling.
 
 ```sh
 zig build check

@@ -7,6 +7,9 @@ const builtin = @import("builtin");
 const std = @import("std");
 const linux = std.os.linux;
 
+/// Exact direct-child identity and lifecycle.
+pub const Child = @import("Child.zig");
+
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -89,7 +92,7 @@ pub fn runBounded(
         .environ_map = environ_map,
     }) catch return error.SpawnFailed;
     defer if (child.handle != null) terminateGroup(&child, io);
-    const spawned = &child.process;
+    const spawned = &child.process.?;
     std.debug.assert(spawned.stdout != null);
     std.debug.assert(spawned.stderr != null);
 
@@ -178,33 +181,6 @@ pub fn runBounded(
         .truncated = truncated,
     };
 }
-
-// Direct-child identity only. This is the existing std spawn + pidfd branch,
-// without the unrelated cgroup admission machinery.
-const Child = struct {
-    pid: i32,
-    handle: ?linux.fd_t,
-    process: std.process.Child,
-
-    fn spawn(io: Io, options: std.process.SpawnOptions) !Child {
-        var process = try std.process.spawn(io, options);
-        errdefer process.kill(io);
-        const pid: i32 = @intCast(process.id orelse return error.MissingChild);
-        const raw = linux.pidfd_open(pid, 0);
-        if (linux.errno(raw) != .SUCCESS) return error.PidfdUnavailable;
-        return .{ .pid = pid, .handle = @intCast(raw), .process = process };
-    }
-
-    fn wait(self: *Child, io: Io) !std.process.Child.Term {
-        const fd = self.handle orelse return error.ChildAlreadyReaped;
-        const term = try self.process.wait(io);
-        // zig-audit: acknowledge discard
-        // reason: Never retry close on a potentially reused Linux descriptor.
-        _ = linux.close(fd);
-        self.handle = null;
-        return term;
-    }
-};
 
 fn waitBounded(child: *Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
     // The pidfd becomes readable on exit without consuming the wait status.
@@ -492,4 +468,8 @@ test "invalid application output budgets fail before launching a child" {
             runBounded(a, std.testing.io, &.{"not-launched"}, "/", null, .fromSeconds(1), null, budget),
         );
     }
+}
+
+test {
+    std.testing.refAllDecls(Child);
 }
