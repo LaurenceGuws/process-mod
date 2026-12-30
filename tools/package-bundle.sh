@@ -10,7 +10,7 @@ out=$1
 [[ -z "$(git -C "$repo" status --porcelain)" ]] || { echo 'source is unclean' >&2; exit 2; }
 version=$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' "$repo/build.zig.zon")
 [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || exit 2
-archive="$out/workstation_tools-$version.tar.gz"
+archive="$out/process_mod-$version.tar.gz"
 [[ ! -e "$archive" && ! -L "$archive" ]] || { echo 'archive exists' >&2; exit 2; }
 stage=$(mktemp -d "$out/.process-source.XXXXXXXX")
 temp=$(mktemp "$out/.process-source.XXXXXXXX.tar.gz")
@@ -25,6 +25,6 @@ tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --f
 tar -tzf "$temp" >/dev/null
 package_hash=$(zig fetch "$temp")
 ln -- "$temp" "$archive"
-printf 'package=workstation_tools-%s\nsource_commit=%s\narchive=%s\n' "$version" "$(git -C "$repo" rev-parse HEAD)" "$archive"
+printf 'package=process_mod-%s\nsource_commit=%s\narchive=%s\n' "$version" "$(git -C "$repo" rev-parse HEAD)" "$archive"
 sha256sum "$archive"
 printf 'zig_hash=%s\n' "$package_hash"

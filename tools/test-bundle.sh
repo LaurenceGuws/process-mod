@@ -16,7 +16,7 @@ mkdir "$evidence"
 cp "$repo/tools/qualification/consumer/"* "$evidence/"
 (
     cd "$evidence"
-    zig fetch --save=workstation_tools "$archive"
+    zig fetch --save=process_mod "$archive"
     zig build check --summary all
 )
 printf 'archive_sha256=' && sha256sum "$archive"

@@ -2,7 +2,7 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const dep = b.dependency("workstation_tools", .{ .target = b.graph.host, .optimize = .Debug });
+    const dep = b.dependency("process_mod", .{ .target = b.graph.host, .optimize = .Debug });
     const module = b.createModule(.{
         .root_source_file = b.path("main.zig"),
         .target = b.graph.host,

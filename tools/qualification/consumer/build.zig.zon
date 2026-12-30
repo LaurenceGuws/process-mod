@@ -1,7 +1,7 @@
 .{
-    .name = .external_workstation_tools_probe,
+    .name = .external_process_mod_probe,
     .version = "0.0.0",
-    .fingerprint = 0x94b88c0c15e911b8,
+    .fingerprint = 0x50e025e70db5ffe4,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{},
     .paths = .{ "build.zig", "build.zig.zon", "main.zig" },

@@ -26,5 +26,4 @@ bash tools/package-bundle.sh ABS_NEW_OUTPUT_DIR
 bash tools/test-bundle.sh ABS_ARCHIVE ABS_NEW_EVIDENCE_DIR
 ```
 
-The package has no external Zig dependencies. The existing repository and
-package identity are retained until the coordinated naming migration.
+The package has no external Zig dependencies. Source package identity: `process_mod` (repository `process-mod`).
