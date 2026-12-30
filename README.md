@@ -18,6 +18,16 @@ an explicit execve invocation before the caller validates its own cgroup
 descriptor. Atomic admission borrows that descriptor; the module owns no
 cgroup creation, resource policy, descendant management or scheduling.
 
+Use `launch` when an existing supervisor owns the successful direct PID.
+The caller supplies exact argv, environment, cwd and the lookup PATH (which
+can differ from the child environment). Native Linux setup installs read-only
+and write-only /dev/null for stdin/stdout, inherits stderr, and optionally
+duplicates one borrowed descriptor to fd 3. Every other private descriptor
+is closed before exec. The child has its own process group, an empty signal
+mask and default TERM/INT/HUP/QUIT dispositions. The caller serializes reaping;
+a reported setup/exec refusal has already been reaped. A successful receipt
+does not prove the child survived an external signal racing exec.
+
 ```sh
 zig build check
 zig build test

@@ -9,6 +9,12 @@ const linux = std.os.linux;
 
 /// Exact direct-child identity and lifecycle.
 pub const Child = @import("Child.zig");
+/// Local exec launch with successful PID transferred to the caller.
+pub const launch = @import("launch.zig").launch;
+/// Options and typed failures for the local launch primitive.
+pub const LaunchOptions = @import("launch.zig").Options;
+/// Direct PID or reported launch refusal.
+pub const LaunchResult = @import("launch.zig").Result;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -472,4 +478,8 @@ test "invalid application output budgets fail before launching a child" {
 
 test {
     std.testing.refAllDecls(Child);
+}
+
+test {
+    std.testing.refAllDecls(@import("launch.zig"));
 }

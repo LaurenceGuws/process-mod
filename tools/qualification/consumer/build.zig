@@ -1,4 +1,4 @@
-//! Compile a separate application importing only a published process package.
+//! Build and run a separate application importing only a published process package.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
@@ -7,8 +7,9 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("main.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
+        .link_libc = true,
     });
     module.addImport("process", dep.module("process"));
     const executable = b.addExecutable(.{ .name = "external-process", .root_module = module });
-    b.step("check", "Compile an external consumer without sibling repositories").dependOn(&executable.step);
+    b.step("check", "Run an external consumer without sibling repositories").dependOn(&b.addRunArtifact(executable).step);
 }
