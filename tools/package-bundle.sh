@@ -7,7 +7,8 @@ if [[ $# != 1 || "$1" != /* || ! -d "$1" ]]; then
 fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 out=$1
-[[ -z "$(git -C "$repo" status --porcelain)" ]] || { echo 'source is unclean' >&2; exit 2; }
+changes=$(git -C "$repo" status --porcelain)
+[[ -z $changes ]] || { echo 'source is unclean' >&2; exit 2; }
 version=$(sed -n 's/.*\.version = "\([^"]*\)".*/\1/p' "$repo/build.zig.zon")
 [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || exit 2
 archive="$out/process_mod-$version.tar.gz"
@@ -18,7 +19,8 @@ cleanup() { rm -rf -- "$stage"; rm -f -- "$temp"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 git -C "$repo" archive --format=tar HEAD -- build.zig build.zig.zon .zigversion .zig-audit.json AGENTS.md LICENSE README.md src tools | tar -xf - -C "$stage"
-[[ -z "$(find "$stage" -type l -print -quit)" ]] || exit 2
+link=$(find "$stage" -type l -print -quit)
+[[ -z $link ]] || exit 2
 find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod 0644 {} +
 tar -C "$stage" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --format=ustar -cf - . | gzip -n -9 > "$temp"
