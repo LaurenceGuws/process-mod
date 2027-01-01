@@ -33,10 +33,14 @@ zig build check
 zig build test
 ```
 
-For a standalone source package from the clean selected commit:
+`check` compiles the tests and audits source with Bash and ripgrep. Git
+checkouts also require Git and zig-audit. Run `test` to execute the tests.
+
+For a standalone source package from the clean selected commit, provide
+an existing output directory and a fresh evidence path:
 
 ```sh
-bash tools/package-bundle.sh ABS_NEW_OUTPUT_DIR
+bash tools/package-bundle.sh ABS_OUTPUT_DIR
 bash tools/test-bundle.sh ABS_ARCHIVE ABS_NEW_EVIDENCE_DIR
 ```
 
