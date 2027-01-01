@@ -367,7 +367,8 @@ test "local launch preserves child PATH cwd argv environment and direct process 
     try std.testing.expect(std.mem.indexOf(u8, stdout_info, "flags:\t0100001\n") != null);
 }
 
-fn fdCount() !usize {
+/// Count open descriptors for the package lifetime tests.
+pub fn fdCount() !usize {
     const io = std.testing.io;
     var dir = try std.Io.Dir.cwd().openDir(io, "/proc/self/fd", .{ .iterate = true });
     defer dir.close(io);

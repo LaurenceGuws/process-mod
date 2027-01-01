@@ -97,24 +97,26 @@ pub fn runBounded(
         .pgid = 0,
         .environ_map = environ_map,
     }) catch return error.SpawnFailed;
-    defer if (child.handle != null) terminateGroup(&child, io);
+    var input_done: Io.Event = .unset;
+    var input_task: ?Io.Future(Io.File.Writer.Error!void) = null;
+    defer {
+        // Kill pipe readers before joining a possibly blocked writer on failure.
+        terminateGroup(&child, io);
+        // zig-audit: acknowledge empty_catch
+        // reason: A canceled or broken pipe must not replace the primary failure or timeout.
+        if (input_task) |*task| task.cancel(io) catch {};
+    }
     const spawned = &child.process.?;
     std.debug.assert(spawned.stdout != null);
     std.debug.assert(spawned.stderr != null);
 
-    // Domain invariant: the absolute runtime bound covers every child-facing byte, including stdin. Writing input before
-    // draining output can deadlock on finite pipes and would leave that phase outside the timeout entirely.
+    // Write concurrently so a child can fill stdout before consuming stdin.
     const deadline = Io.Clock.Timestamp.fromNow(io, .{ .raw = timeout, .clock = .awake });
-    var input_task = if (stdin) |bytes| task: {
-        std.debug.assert(spawned.stdin != null);
-        const input = spawned.stdin.?;
+    if (stdin) |bytes| {
+        input_task = io.concurrent(writeInput, .{ io, spawned.stdin.?, bytes, &input_done }) catch
+            return error.StdinWriteFailed;
+        // Until admission succeeds, child.wait still owns this descriptor.
         spawned.stdin = null;
-        break :task io.concurrent(writeInput, .{ io, input, bytes }) catch return error.StdinWriteFailed;
-    } else null;
-    defer {
-        // zig-audit: acknowledge empty_catch
-        // reason: Defer only reaps/cancels the writer after any return path; the primary stream/spawn error must remain authoritative.
-        if (input_task) |*task| task.cancel(io) catch {};
     }
 
     var storage: Io.File.MultiReader.Buffer(2) = undefined;
@@ -168,35 +170,42 @@ pub fn runBounded(
         }
     }
     reader.checkAnyError() catch return error.StreamFailed;
-    // EOF is a stream fact, not process completion. Keep the same deadline around wait too.
-    const term = try waitBounded(&child, io, drain_deadline orelse deadline);
-    if (term == null) timed_out = true;
-    if (input_task) |*task| {
-        // zig-audit: acknowledge empty_catch
-        // reason: The caller already receives timed_out and no exit status; canceled or broken stdin cannot change that outcome.
-        if (timed_out) task.cancel(io) catch {} else task.await(io) catch return error.StdinWriteFailed;
+    // Descendants can inherit stdin alone. Keep the leader unreaped so its
+    // process group remains safe to signal until all three pipes finish.
+    if (input_task != null and !timed_out) {
+        while (deadline.untilNow(io).raw.nanoseconds < 0) {
+            input_done.waitTimeout(io, .{ .deadline = deadline }) catch |failure| switch (failure) {
+                error.Timeout => continue, // Includes spurious wakeups.
+                error.Canceled => return error.StdinWriteFailed,
+            };
+            break;
+        }
+    }
+    if (!timed_out) timed_out = !try exitedBy(&child, io, deadline);
+    if (timed_out) {
+        terminateGroup(&child, io);
+    } else {
+        if (input_task) |*task| task.await(io) catch return error.StdinWriteFailed;
     }
     const stdout_copy = stdout_retained.toOwnedSlice() catch return error.OutOfMemory;
     errdefer allocator.free(stdout_copy);
     const stderr_copy = stderr_retained.toOwnedSlice() catch return error.OutOfMemory;
+    errdefer allocator.free(stderr_copy);
     return .{
         .stdout = stdout_copy,
         .stderr = stderr_copy,
-        .term = if (timed_out) null else term,
+        .term = if (timed_out) null else reap(&child, io) catch return error.WaitFailed,
         .timed_out = timed_out,
         .truncated = truncated,
     };
 }
 
-fn waitBounded(child: *Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.process.Child.Term {
+fn exitedBy(child: *const Child, io: Io, deadline: Io.Clock.Timestamp) Error!bool {
     // The pidfd becomes readable on exit without consuming the wait status.
     // One caller then reaps exactly once; no competing timeout waiter exists.
     while (true) {
         const elapsed = deadline.untilNow(io).raw.nanoseconds;
-        if (elapsed >= 0) {
-            terminateGroup(child, io);
-            return null;
-        }
+        if (elapsed >= 0) return false;
         const remaining_ms = @divTrunc(-elapsed + 999_999, 1_000_000);
         const step_ms: i32 = @intCast(@min(remaining_ms, 250));
         var fds = [_]std.os.linux.pollfd{.{
@@ -208,12 +217,21 @@ fn waitBounded(child: *Child, io: Io, deadline: Io.Clock.Timestamp) Error!?std.p
             else => return error.WaitFailed,
         }
         if ((fds[0].revents & std.os.linux.POLL.NVAL) != 0) return error.WaitFailed;
-        if ((fds[0].revents & std.os.linux.POLL.IN) != 0)
-            return child.wait(io) catch error.WaitFailed;
+        if ((fds[0].revents & std.os.linux.POLL.IN) != 0) return true;
     }
 }
 
-fn writeInput(io: Io, file: Io.File, bytes: []const u8) Io.File.Writer.Error!void {
+fn reap(child: *Child, io: Io) !std.process.Child.Term {
+    // std.process.Child.wait clears the child ID even on cancellation.
+    const previous = io.swapCancelProtection(.blocked);
+    // zig-audit: acknowledge discard
+    // reason: Restore caller protection; the displaced value is our own temporary block.
+    defer _ = io.swapCancelProtection(previous);
+    return child.wait(io);
+}
+
+fn writeInput(io: Io, file: Io.File, bytes: []const u8, done: *Io.Event) Io.File.Writer.Error!void {
+    defer done.set(io);
     defer file.close(io);
     try file.writeStreamingAll(io, bytes);
 }
@@ -248,7 +266,7 @@ fn terminateGroup(child: *Child, io: Io) void {
     };
     // zig-audit: acknowledge discard
     // reason: Timeout cleanup must reap the child, but its exit status cannot turn a timed-out command into success.
-    _ = child.wait(io) catch |failure|
+    _ = reap(child, io) catch |failure|
         std.log.err("process {d} reap failed: {s}", .{ pid, @errorName(failure) });
 }
 
@@ -317,26 +335,61 @@ test "excess process output is retained to the exact bound" {
     try std.testing.expect(result.truncated);
 }
 
+test "failed stdin writer admission closes its pipe and reaps the child" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const fdCount = @import("launch.zig").fdCount;
+    var threaded = Io.Threaded.init(std.testing.allocator, .{ .concurrent_limit = .nothing });
+    defer threaded.deinit();
+    const before = try fdCount();
+    for (0..4) |_| {
+        try std.testing.expectError(error.StdinWriteFailed, runBounded(
+            std.testing.allocator,
+            threaded.io(),
+            &.{"/usr/bin/true"},
+            "/",
+            "input",
+            .fromSeconds(2),
+            null,
+            .{},
+        ));
+    }
+    try std.testing.expectEqual(before, try fdCount());
+    var status: i32 = undefined;
+    try std.testing.expectEqual(linux.E.CHILD, linux.errno(linux.wait4(-1, &status, linux.W.NOHANG, null)));
+}
+
 test "timeout terminates descendants in the child process group" {
+    try expectGroupTimeout("sleep 3 & echo $! > child.pid; wait", null);
+}
+
+test "deadline includes inherited stdin after leader exit and output EOF" {
+    const input = try std.testing.allocator.alloc(u8, max_stdin_bytes);
+    defer std.testing.allocator.free(input);
+    @memset(input, 'x');
+    // The shell exits, leaving only a bounded sleeper holding the read end.
+    try expectGroupTimeout("exec 3<&0; sleep 3 <&3 3<&- >/dev/null 2>&1 & echo $! > child.pid", input);
+}
+
+fn expectGroupTimeout(script: []const u8, input: ?[]const u8) !void {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     const root = try temporary.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
+    const start = Io.Clock.awake.now(std.testing.io);
     var result = try runBounded(
         std.testing.allocator,
         std.testing.io,
-        &.{ "sh", "-c", "yes x & echo $! > child.pid; wait" },
+        &.{ "sh", "-c", script },
         root,
-        null,
-        .fromMilliseconds(100),
+        input,
+        .fromMilliseconds(300),
         null,
         .{},
     );
     defer result.deinit(std.testing.allocator);
-    try std.testing.expect(result.timed_out);
-    try std.testing.expect(result.truncated);
-    try std.testing.expectEqual(max_stream_bytes, result.stdout.len);
+    try std.testing.expect(result.timed_out and result.term == null);
+    try std.testing.expect(start.durationTo(Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 2500);
 
     const pid_bytes = try temporary.dir.readFileAlloc(
         std.testing.io,
